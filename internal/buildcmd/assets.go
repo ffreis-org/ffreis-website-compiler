@@ -83,7 +83,10 @@ func copyStaticAssets(srcRoot, dstRoot string, passthrough []string) error {
 	dirs := []string{"ld", wellKnownDir}
 	files := []string{"favicon.ico", "robots.txt", sitemapXML, "llms.txt", "humans.txt"}
 
-	extraDirs, extraFiles := classifyPassthroughPaths(srcRoot, passthrough)
+	extraDirs, extraFiles, err := classifyPassthroughPaths(srcRoot, passthrough)
+	if err != nil {
+		return err
+	}
 	dirs = append(dirs, extraDirs...)
 	files = append(files, extraFiles...)
 
@@ -95,16 +98,31 @@ func copyStaticAssets(srcRoot, dstRoot string, passthrough []string) error {
 
 // classifyPassthroughPaths sorts -passthrough-files entries (relative to
 // srcRoot) into the dirs/files buckets copyExistingDirs/copyExistingFiles
-// expect, by stat'ing each one. A path that doesn't exist is silently
-// dropped here rather than guessed at — copyExistingFiles/copyExistingDirs
-// already tolerate a missing entry the same way the hardcoded well-known
-// list does, so there's no behavioral difference, just one stat instead of
-// two for a path this function already knows doesn't exist.
-func classifyPassthroughPaths(srcRoot string, passthrough []string) (dirs, files []string) {
+// expect, by stat'ing each one.
+//
+// A declared entry that does not exist is a hard error here, deliberately
+// unlike the hardcoded well-known list (favicon.ico, robots.txt, ...) that
+// copyExistingFiles/copyExistingDirs skip when absent: a site may legitimately
+// ship none of those, whereas -passthrough-files is an explicit assertion that
+// a path is present and must reach dist. Dropping a bad entry silently hid two
+// failures at once — the file never landed in the output, and because
+// internal/linkcheck trusts this same list by declaration rather than by a
+// second disk check, an <a href> to it was exempted from the broken-link check
+// too. A typo therefore shipped a dead link that no gate caught, which is the
+// opposite of what both features exist for.
+//
+// Every missing entry is collected and reported together, so a site fixing
+// several does not rediscover them one build at a time.
+func classifyPassthroughPaths(srcRoot string, passthrough []string) (dirs, files []string, err error) {
+	var missing []string
 	for _, p := range passthrough {
-		info, err := os.Stat(filepath.Join(srcRoot, p))
-		if err != nil {
-			continue
+		info, statErr := os.Stat(filepath.Join(srcRoot, p))
+		if statErr != nil {
+			if os.IsNotExist(statErr) {
+				missing = append(missing, p)
+				continue
+			}
+			return nil, nil, fmt.Errorf("stat -passthrough-files path %q: %w", p, statErr)
 		}
 		if info.IsDir() {
 			dirs = append(dirs, p)
@@ -112,7 +130,12 @@ func classifyPassthroughPaths(srcRoot string, passthrough []string) (dirs, files
 			files = append(files, p)
 		}
 	}
-	return dirs, files
+	if len(missing) > 0 {
+		return nil, nil, fmt.Errorf(
+			"-passthrough-files: %d declared path(s) not found under the assets dir %s: %s",
+			len(missing), srcRoot, strings.Join(missing, ", "))
+	}
+	return dirs, files, nil
 }
 
 // manifestFiles lists the JSON web-app-manifest files whose icons[].src entries

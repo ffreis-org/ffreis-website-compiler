@@ -25,9 +25,11 @@
 //     PDF, say) is otherwise indistinguishable from a typo — the whole reason a
 //     site would link to one is to let a visitor click it, so leaving that
 //     impossible to do without failing the build defeats the flag. Declare them
-//     via the passthroughPaths parameter — trusted the same way runtimePrefixes
-//     is, by declaration rather than a second disk check, since the build
-//     already performed (and would have reported) that check once.
+//     via the passthroughPaths parameter — trusted by declaration rather than by
+//     a second disk check, which is safe because classifyPassthroughPaths fails
+//     the build on a declared path that is not on disk. That ordering matters:
+//     without it, a typo'd declaration would both skip the copy and exempt the
+//     link, shipping a dead download that neither gate caught.
 package linkcheck
 
 import (
@@ -461,9 +463,11 @@ func normalisePassthroughPaths(raw []string) []string {
 
 // isPassthroughLink reports whether href names a declared passthrough file
 // exactly, or falls under a declared passthrough directory. Membership is by
-// declaration, not a second disk check: copyStaticAssets already performed
-// (and would have reported) that check, and re-deriving its file-vs-directory
-// classification here would be a second, driftable copy of that logic.
+// declaration, not a second disk check: classifyPassthroughPaths has already
+// stat'ed every declared entry and failed the build on any that is missing, so
+// by the time a link reaches here the path is known to exist. Re-deriving its
+// file-vs-directory classification would be a second, driftable copy of that
+// logic for no added safety.
 func isPassthroughLink(href string, passthrough []string) bool {
 	for _, p := range passthrough {
 		if href == p || strings.HasPrefix(href, p+"/") {

@@ -463,8 +463,9 @@ func TestValidate_IgnoresBlankRuntimePrefixEntries(t *testing.T) {
 func TestValidate_SkipsLinksToADeclaredPassthroughFile(t *testing.T) {
 	d := t.TempDir()
 	// The passthrough file itself is never created on disk: membership is by
-	// declaration, the same trust model as runtimePrefixes, not a second
-	// existence check duplicating what copyStaticAssets already performed.
+	// declaration, the same trust model as runtimePrefixes. The build cannot
+	// reach this check with a path that is absent — classifyPassthroughPaths
+	// fails first — so linkcheck needs no existence check of its own.
 	writeHTML(t, d, "index.html", "/portfolio.pdf")
 	if err := linkcheck.ValidateAndReport(d, "", nil, nil, []string{"portfolio.pdf"}); err != nil {
 		t.Fatalf("expected pass, got: %v", err)
