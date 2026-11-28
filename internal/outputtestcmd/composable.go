@@ -175,7 +175,19 @@ func registry(outRoot string) *outputcheck.Registry {
 				}
 			}
 		}
-		return linkIntegrity{outRoot: outRoot, basePath: basePath, siblings: siblings, runtimePrefixes: runtimePrefixes}, nil
+		var passthroughFiles []string
+		if raw, ok := config["passthrough_files"].([]any); ok {
+			for _, item := range raw {
+				if value, ok := item.(string); ok {
+					passthroughFiles = append(passthroughFiles, value)
+				}
+			}
+		}
+		return linkIntegrity{
+			outRoot: outRoot, basePath: basePath,
+			siblings: siblings, runtimePrefixes: runtimePrefixes,
+			passthroughFiles: passthroughFiles,
+		}, nil
 	})
 	return reg
 }
@@ -185,16 +197,17 @@ func registry(outRoot string) *outputcheck.Registry {
 // handles clean URLs, non-navigational schemes and cross-deployment sibling
 // prefixes, and a second implementation would drift from it.
 type linkIntegrity struct {
-	outRoot         string
-	basePath        string
-	siblings        []string
-	runtimePrefixes []string
+	outRoot          string
+	basePath         string
+	siblings         []string
+	runtimePrefixes  []string
+	passthroughFiles []string
 }
 
 func (linkIntegrity) Name() string { return "link_integrity" }
 
 func (l linkIntegrity) CheckAll(_ []outputcheck.Target) []outputcheck.Finding {
-	result, err := linkcheck.Validate(l.outRoot, l.basePath, l.siblings, l.runtimePrefixes)
+	result, err := linkcheck.Validate(l.outRoot, l.basePath, l.siblings, l.runtimePrefixes, l.passthroughFiles)
 	if err != nil {
 		return []outputcheck.Finding{{
 			Rule: "link_integrity", Check: "link_integrity",

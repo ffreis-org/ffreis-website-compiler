@@ -267,8 +267,12 @@ with an unused-asset error (`internal/assetusage`). Two flags narrow this check:
 - **`-passthrough-files <path,path,...>`** (comma-separated, relative to the assets dir,
   each a file or directory) — copies the extra paths verbatim to dist, the same way the
   hardcoded well-known files (`favicon.ico`, `robots.txt`, ...) are. For files that
-  aren't reachable through the template pipeline at all (e.g. a legacy static demo page)
-  rather than merely exempt from the usage check.
+  aren't reachable through the template pipeline at all (e.g. a legacy static demo page,
+  or a downloadable PDF only ever linked via `<a href>`) rather than merely exempt from
+  the usage check. The same list is also passed to `internal/linkcheck`, so a template
+  that links to one of these paths with a real `<a href>` is not reported as a broken
+  link — `collectReachable` only ever indexes generated `*.html` pages, so without this
+  a passthrough file you actually link to would fail the build despite existing.
 
 ### 8. External asset mirroring (flag: `-mirror-external-assets`)
 
