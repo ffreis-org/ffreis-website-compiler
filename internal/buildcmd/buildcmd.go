@@ -185,7 +185,12 @@ func Run(args []string, logger *slog.Logger) error {
 	// compiled. Declared in site data so the site that owns the links owns the
 	// exemption, and mergeable from the flag for a caller that knows better.
 	runtimePrefixes := append(opts.runtimePrefixes, resolveRuntimePrefixes(siteDataResult.Data)...)
-	if err := linkcheck.ValidateAndReport(opts.outDir, opts.basePath, siblingBasePaths, runtimePrefixes); err != nil {
+	// opts.passthroughFiles is the same list -passthrough-files copied
+	// verbatim into opts.outDir, so a template that links to one with a real
+	// <a href> (a downloadable PDF, say) does not fail here despite the file
+	// genuinely existing — see internal/linkcheck's doc comment for why
+	// collectReachable alone can't already know this.
+	if err := linkcheck.ValidateAndReport(opts.outDir, opts.basePath, siblingBasePaths, runtimePrefixes, opts.passthroughFiles); err != nil {
 		return fmt.Errorf("link validation: %w", err)
 	}
 	logger.Info("internal link check passed", "out_dir", opts.outDir)
