@@ -51,9 +51,25 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+    # No `secrets: RELEASE_PLEASE_TOKEN` block: general-release-please.yml
+    # resolves `secrets.RELEASE_PLEASE_TOKEN || github.token`, and the PAT this
+    # repo was passing is a fine-grained token with a lifetime over 366 days,
+    # which the ffreis-org enterprise now refuses outright:
+    #   "The 'ffreis-org' enterprise forbids access via a fine-grained personal
+    #    access tokens if the token's lifetime is greater than 366 days."
+    # That hard-failed every release-please run from 2026-11-28 on, so #173 (and
+    # anything after it) could not be released at all. Falling through to
+    # github.token is what ffreis-website-inventory and ffreis-website-deployer
+    # already do in their dedicated release-please.yml, which is why their
+    # releases kept being cut while this repo's silently stopped.
+    #
+    # The one thing github.token costs: a release PR it opens does not trigger
+    # other workflows. Harmless here — this repo's ruleset requires a PR but
+    # zero approvals and no status checks, so the release PR (a CHANGELOG and
+    # manifest bump, nothing compiled) stays mergeable, and the push to main on
+    # merge runs the full suite as usual. Restore a PAT here only if that
+    # changes, and only one minted with a lifetime of 366 days or less.
     uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-release-please.yml@82097e621b8f630f2be2f759025529f7f5442796 # v1.9.0
     with:
       target-branch: "main"
       runner: '["ubuntu-latest"]'
-    secrets:
-      RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
