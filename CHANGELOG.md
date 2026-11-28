@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.3](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.1.2...v2.1.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* **buildcmd:** fail the build on a declared passthrough path that is missing ([#176](https://github.com/ffreis-org/ffreis-website-compiler/issues/176)) ([47ceaaf](https://github.com/ffreis-org/ffreis-website-compiler/commit/47ceaafc9800bb46230633581cc42b1f74257348))
+
 ## [2.1.2](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.1.1...v2.1.2) (2026-11-28)
 
 
