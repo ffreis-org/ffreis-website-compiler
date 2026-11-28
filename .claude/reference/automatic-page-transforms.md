@@ -273,6 +273,12 @@ with an unused-asset error (`internal/assetusage`). Two flags narrow this check:
   that links to one of these paths with a real `<a href>` is not reported as a broken
   link — `collectReachable` only ever indexes generated `*.html` pages, so without this
   a passthrough file you actually link to would fail the build despite existing.
+  Unlike the hardcoded well-known files, which are skipped when absent, **a declared
+  passthrough path that does not exist fails the build** (all missing entries are
+  reported at once, naming the assets dir they were resolved against). That strictness
+  is what makes the link-check exemption safe to grant by declaration: were a missing
+  path dropped silently, a typo would skip the copy *and* exempt the `<a href>`, shipping
+  a dead download that neither gate caught.
 
 ### 8. External asset mirroring (flag: `-mirror-external-assets`)
 
