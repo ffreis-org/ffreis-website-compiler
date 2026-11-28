@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.1.2](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.1.1...v2.1.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* **ci:** drop the non-compliant PAT so release-please can run again ([#174](https://github.com/ffreis-org/ffreis-website-compiler/issues/174)) ([d21b345](https://github.com/ffreis-org/ffreis-website-compiler/commit/d21b34593feac02868fb89b9c630edc64499daf0))
+* **linkcheck:** recognize -passthrough-files targets as valid links ([#173](https://github.com/ffreis-org/ffreis-website-compiler/issues/173)) ([739fb5f](https://github.com/ffreis-org/ffreis-website-compiler/commit/739fb5f9362eed86ce8527e951cbdf14d065f8fd))
+
 ## [2.1.1](https://github.com/FelipeFuhr/ffreis-website-compiler/compare/v2.1.0...v2.1.1) (2026-11-25)
 
 
