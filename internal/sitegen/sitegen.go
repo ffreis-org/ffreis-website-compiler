@@ -62,6 +62,12 @@ var templateFuncMap = template.FuncMap{
 	"mul":        mul,
 	"div":        div,
 	"mod":        mod,
+	// Declared display order for a site-data collection, by each item's own
+	// `weight`. See sitegen_weight.go -- html/template cannot sort, so
+	// without these a collection needs a hand-maintained parallel list of
+	// slugs that silently drifts out of step with it.
+	"sortedKeysByWeight": sortedKeysByWeight,
+	"sortedByWeight":     sortedByWeight,
 }
 
 // TemplateFunctionNames returns the names of every template helper registered
