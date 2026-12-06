@@ -177,3 +177,34 @@ func TestSortedByWeight_RejectsAMapAndNamesTheIndexOfABadEntry(t *testing.T) {
 		t.Fatalf("error does not name the position: %v", err)
 	}
 }
+
+// The build renders every page twice: once through the access tracer, which
+// wraps maps and slices in tracedMap/tracedSlice, and once plainly. Helpers
+// that only understood the plain forms passed every unit test here and then
+// failed the real build on its trace pass, so both forms are covered.
+func TestSortedByWeight_AcceptsTheTracerSOwnMapAndSliceTypes(t *testing.T) {
+	t.Parallel()
+
+	keys, err := sortedKeysByWeight(tracedMap{
+		"second": tracedMap{"weight": 20},
+		"first":  tracedMap{"weight": 10},
+	})
+	if err != nil {
+		t.Fatalf("tracedMap collection: %v", err)
+	}
+	if strings.Join(keys, ",") != "first,second" {
+		t.Fatalf("got %v", keys)
+	}
+
+	entries, err := sortedByWeight(tracedSlice{
+		tracedMap{"weight": 20, "id": "b"},
+		tracedMap{"weight": 10, "id": "a"},
+	})
+	if err != nil {
+		t.Fatalf("tracedSlice collection: %v", err)
+	}
+	first, _ := asMap(entries[0])
+	if first["id"] != "a" {
+		t.Fatalf("got %v", entries)
+	}
+}

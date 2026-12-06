@@ -37,11 +37,40 @@ import (
 // time, and a template error names the collection and the offending key,
 // where a quiet default would just render the page subtly wrong.
 
+// asMap and asSlice normalise the two forms every site-data value arrives in.
+// The build renders each page twice -- once through the access tracer, which
+// wraps every map and slice in tracedMap/tracedSlice so it can record which
+// paths templates actually read, and once plainly. A helper that only
+// understood the plain forms would work in the real render and fail the trace
+// pass, which is exactly how this was caught: "expected a map of items, got
+// sitegen.tracedMap". `dig` normalises the same way (see descend).
+func asMap(value any) (map[string]any, bool) {
+	switch typed := value.(type) {
+	case map[string]any:
+		return typed, true
+	case tracedMap:
+		return map[string]any(typed), true
+	default:
+		return nil, false
+	}
+}
+
+func asSlice(value any) ([]any, bool) {
+	switch typed := value.(type) {
+	case []any:
+		return typed, true
+	case tracedSlice:
+		return []any(typed), true
+	default:
+		return nil, false
+	}
+}
+
 // weightOf extracts an entry's `weight`. YAML integers decode as int, but a
 // value that has been through JSON (an exported/re-imported layer) arrives as
 // float64, so both are accepted. label is used only to build the error.
 func weightOf(entry any, label string) (float64, error) {
-	fields, ok := entry.(map[string]any)
+	fields, ok := asMap(entry)
 	if !ok {
 		return 0, fmt.Errorf("sortedByWeight: %s is not a map (got %T), so it has no weight", label, entry)
 	}
@@ -76,7 +105,7 @@ func sortedKeysByWeight(collection any) ([]string, error) {
 	if collection == nil {
 		return nil, nil
 	}
-	entries, ok := collection.(map[string]any)
+	entries, ok := asMap(collection)
 	if !ok {
 		return nil, fmt.Errorf("sortedKeysByWeight: expected a map of items, got %T", collection)
 	}
@@ -115,7 +144,7 @@ func sortedByWeight(collection any) ([]any, error) {
 	if collection == nil {
 		return nil, nil
 	}
-	entries, ok := collection.([]any)
+	entries, ok := asSlice(collection)
 	if !ok {
 		return nil, fmt.Errorf("sortedByWeight: expected a list of items, got %T", collection)
 	}
@@ -157,7 +186,7 @@ func sortedByWeight(collection any) ([]any, error) {
 // that a collection with neither field still sorts deterministically instead
 // of depending on the slice's incoming order.
 func tiebreakLabel(entry any, position int) string {
-	fields, ok := entry.(map[string]any)
+	fields, ok := asMap(entry)
 	if !ok {
 		return fmt.Sprintf("%09d", position)
 	}
