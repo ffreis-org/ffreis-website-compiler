@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.1.3...v2.2.0) (2026-12-06)
+
+
+### Features
+
+* **sitegen:** order a site-data collection by each item's own weight ([#178](https://github.com/ffreis-org/ffreis-website-compiler/issues/178)) ([c27939f](https://github.com/ffreis-org/ffreis-website-compiler/commit/c27939f0cbff87c25791b360ed0f41bbace5adfc))
+
 ## [2.1.3](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.1.2...v2.1.3) (2026-11-28)
 
 
