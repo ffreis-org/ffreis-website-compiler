@@ -21,9 +21,16 @@ jobs:
   lefthook:
     permissions:
       contents: read
-    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-lefthook.yml@8ff19efd329b76bce5ff5b98074b9aec74b239da # v1.8.1
+    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-lefthook.yml@2d9a75d86fa598abb1af07f5ca5bba9e4665f3c2 # v2.2.0
     with:
       working-directory: "."
       go-version: "1.25.8"
       lefthook-bootstrap-command: "make lefthook-bootstrap"
       lefthook-bin: ".bin/lefthook"
+      # `make quality-gates` (pre-push hook) runs go test/build/govulncheck,
+      # which now need to resolve the private ffreis-seo-core module -- see
+      # go.mod's comment. v1.8.1 (the prior pin) had no goprivate input; v2.1.0
+      # added it.
+      goprivate: "github.com/ffreis-org/*"
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}

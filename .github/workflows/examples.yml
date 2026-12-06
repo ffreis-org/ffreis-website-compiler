@@ -13,6 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # KNOWN GAP (adopt-seo-core-engine): same as e2e.yml -- `go run
+  # ./cmd/build-static` now needs the private ffreis-seo-core module, and
+  # general-run-commands.yml has no goprivate hook. See e2e.yml's comment.
   examples:
     permissions:
       contents: read

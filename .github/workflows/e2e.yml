@@ -19,6 +19,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # KNOWN GAP (adopt-seo-core-engine): `go run ./cmd/build-static` now
+  # transitively resolves the private github.com/ffreis-org/ffreis-seo-core
+  # module via internal/buildcmd -- see go.mod's comment. general-run-
+  # commands.yml has never accepted a goprivate/GIT_AUTH_TOKEN input (unlike
+  # go-test.yml, general-lefthook.yml et al., which did get that treatment).
+  # This job will fail on a fresh runner with no cached module until that
+  # input is added upstream in devops/ffreis-workflows-general; not fixed
+  # here because the fleet rule is "never inline a copy of a shared CI job."
   e2e:
     if: ${{ !github.event.pull_request.draft }}
     permissions:

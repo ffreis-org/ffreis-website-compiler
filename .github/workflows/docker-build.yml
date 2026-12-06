@@ -25,6 +25,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # KNOWN GAP (adopt-seo-core-engine): containers/Dockerfile.cli's builder
+  # stage runs `go build ./cmd/website-compiler`, which now needs to resolve
+  # the private github.com/ffreis-org/ffreis-seo-core module -- see go.mod's
+  # comment. container-build.yml has no mechanism for injecting a Go module
+  # credential into the build (only plain --build-arg, which would bake
+  # FLEET_READ_TOKEN into the image's layer history -- not an acceptable
+  # trade). This job will fail until either container-build.yml gains
+  # BuildKit --secret support (devops/ffreis-workflows-container) or this
+  # repo's packaging moves to copying a runner-built binary into the image
+  # instead of compiling from source inside it. Not fixed here: both are
+  # bigger changes than this adoption pass, and the fleet rule is "never
+  # inline a copy of a shared CI job."
   docker:
     permissions:
       contents: read
