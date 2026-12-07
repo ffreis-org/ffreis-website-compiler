@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   lefthook-complex:
-    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-lefthook-complex.yml@8ff19efd329b76bce5ff5b98074b9aec74b239da # v1.8.1
+    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-lefthook-complex.yml@2d9a75d86fa598abb1af07f5ca5bba9e4665f3c2 # v2.2.0
     with:
       working-directory: "."
       tier: ${{ inputs.tier }}
@@ -27,3 +27,8 @@ jobs:
       install-govulncheck: true
       lefthook-bootstrap-command: "make lefthook-bootstrap"
       lefthook-bin: ".bin/lefthook"
+      # See lefthook.yml's comment: the heavy tier also runs go-toolchain
+      # hooks that need to resolve the private ffreis-seo-core module.
+      goprivate: "github.com/ffreis-org/*"
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}

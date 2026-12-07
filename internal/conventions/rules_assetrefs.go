@@ -5,6 +5,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/ffreis-org/ffreis-seo-core/pkg/htmlscan"
 )
 
 // ───────────────────────────────────────── references that resolve to nothing ──
@@ -107,7 +109,7 @@ var assetRefAttrs = map[string][]string{
 // attributes above, srcset candidates, and url() inside inline <style>.
 func htmlAssetRefs(contents string) []assetRef {
 	var refs []assetRef
-	tags := tokenizeHTML(contents)
+	tags := htmlscan.Tokenize(contents)
 	for i, t := range tags {
 		if t.Closing {
 			continue
@@ -134,7 +136,7 @@ func htmlAssetRefs(contents string) []assetRef {
 // rawTextBody returns the text between a raw-text start tag and its end tag,
 // plus the body's byte offset in the document, so a finding inside an inline
 // <style> still carries the page's own line number.
-func rawTextBody(contents string, tags []htmlTag, start int) (body string, at int, ok bool) {
+func rawTextBody(contents string, tags []htmlscan.Tag, start int) (body string, at int, ok bool) {
 	gt := strings.IndexByte(contents[tags[start].Offset:], '>')
 	if gt < 0 {
 		return "", 0, false

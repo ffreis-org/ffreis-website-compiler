@@ -5,6 +5,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/ffreis-org/ffreis-seo-core/pkg/htmlscan"
 )
 
 // Structural rules over built pages: landmarks (R2), forms (R3), the LCP image
@@ -34,8 +36,8 @@ var ruleSingleMainLandmark = Rule{
 		"has a main region even when it has no chrome.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
-		var opens []htmlTag
+		tags := htmlscan.Tokenize(contents)
+		var opens []htmlscan.Tag
 		for _, t := range tags {
 			if !t.Closing && t.Name == "main" {
 				opens = append(opens, t)
@@ -75,7 +77,7 @@ var ruleChromeLandmarks = Rule{
 		"with the reason; do not weaken the rule.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
+		tags := htmlscan.Tokenize(contents)
 		present := map[string]bool{}
 		for _, t := range tags {
 			if !t.Closing {
@@ -115,7 +117,7 @@ var unnamedInputTypes = map[string]bool{
 // control is one form control found on a page, with the label context it was
 // found in.
 type control struct {
-	tag htmlTag
+	tag htmlscan.Tag
 	// insideLabel is true when the control is nested in a <label>, which names
 	// it just as well as a for=/id pair. Finding this requires tracking nesting,
 	// which is the reason this package tokenizes rather than greps.
@@ -126,7 +128,7 @@ type control struct {
 
 // collectControls walks the tag stream once and returns every labelable
 // control.
-func collectControls(tags []htmlTag) []control {
+func collectControls(tags []htmlscan.Tag) []control {
 	var out []control
 	labelDepth := 0
 	for _, t := range tags {
@@ -188,7 +190,7 @@ func hasProgrammaticName(c control, labelFor, ids map[string]bool) (string, bool
 		return "aria-label", true
 	}
 	if v := c.tag.AttrValue("aria-labelledby"); v != "" {
-		for _, ref := range tokenRefs(v) {
+		for _, ref := range htmlscan.TokenRefs(v) {
 			if ids[ref] {
 				return "aria-labelledby", true
 			}
@@ -211,9 +213,9 @@ var ruleLabeledFormControls = Rule{
 		"is reported too: it looks correct in review and names nothing at runtime.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
-		ids := elementIDs(tags)
-		labelFor := labelTargets(tags)
+		tags := htmlscan.Tokenize(contents)
+		ids := htmlscan.ElementIDs(tags)
+		labelFor := htmlscan.LabelTargets(tags)
 
 		var findings []Finding
 		for _, c := range collectControls(tags) {
@@ -327,7 +329,7 @@ var ruleFormAutocomplete = Rule{
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
 		var findings []Finding
-		for _, c := range collectControls(tokenizeHTML(contents)) {
+		for _, c := range collectControls(htmlscan.Tokenize(contents)) {
 			if c.tag.HasAttr("autocomplete") || isHiddenFromAssistiveTech(c) {
 				continue
 			}
@@ -377,8 +379,8 @@ var ruleFormErrorWiring = Rule{
 		"accessibility. Checking that the client sets it belongs to the rendered tier.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
-		ids := elementIDs(tags)
+		tags := htmlscan.Tokenize(contents)
+		ids := htmlscan.ElementIDs(tags)
 
 		var findings []Finding
 		for _, c := range collectControls(tags) {
@@ -387,7 +389,7 @@ var ruleFormErrorWiring = Rule{
 			}
 			describedBy := c.tag.AttrValue("aria-describedby")
 			if describedBy != "" {
-				for _, ref := range tokenRefs(describedBy) {
+				for _, ref := range htmlscan.TokenRefs(describedBy) {
 					if !ids[ref] {
 						findings = append(findings, Finding{
 							Rule: ruleNameFormErrorWiring, File: rel, Line: c.tag.Line,
@@ -432,7 +434,7 @@ var ruleLCPImageNotLazy = Rule{
 		"candidate; a page where it is genuinely wrong declares an exception.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		for _, t := range tokenizeHTML(contents) {
+		for _, t := range htmlscan.Tokenize(contents) {
 			if t.Closing || t.Name != "img" {
 				continue
 			}
@@ -477,7 +479,7 @@ var ruleLCPImageNotLazy = Rule{
 // External stylesheets (a Google Fonts href) are skipped rather than failed:
 // they are not where a reset lives, and we cannot read them.
 func pageLocalCSS(contents string, tree Tree) (css string, firstSource string, ok bool) {
-	tags := tokenizeHTML(contents)
+	tags := htmlscan.Tokenize(contents)
 	var parts []string
 	for i, t := range tags {
 		if t.Closing {
@@ -519,22 +521,8 @@ func pageLocalCSS(contents string, tree Tree) (css string, firstSource string, o
 
 // rawTextBetween returns the text between tags[i] (a start tag) and its end
 // tag. It is used for <style>, whose content the tokenizer skips over.
-func rawTextBetween(contents string, tags []htmlTag, i int) (string, bool) {
-	start := tags[i].Offset
-	gt := strings.IndexByte(contents[start:], '>')
-	if gt < 0 {
-		return "", false
-	}
-	from := start + gt + 1
-	for _, t := range tags[i+1:] {
-		if t.Closing && t.Name == tags[i].Name {
-			if t.Offset < from {
-				return "", false
-			}
-			return contents[from:t.Offset], true
-		}
-	}
-	return "", false
+func rawTextBetween(contents string, tags []htmlscan.Tag, i int) (string, bool) {
+	return htmlscan.RawTextBetween(contents, tags, i)
 }
 
 func isExternalHref(href string) bool {
@@ -733,7 +721,7 @@ var ruleSEOMetaPresent = Rule{
 		"wrong URL or shows a snippet it invented.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
+		tags := htmlscan.Tokenize(contents)
 		var findings []Finding
 
 		if !hasNonEmptyTitle(contents, tags) {
@@ -774,7 +762,7 @@ var ruleSocialPreviewImage = Rule{
 		"owner can supply.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
+		tags := htmlscan.Tokenize(contents)
 		if metaContent(tags, "property", "og:image") != "" || metaContent(tags, "name", "og:image") != "" {
 			return nil
 		}
@@ -786,42 +774,18 @@ var ruleSocialPreviewImage = Rule{
 	},
 }
 
-func hasNonEmptyTitle(contents string, tags []htmlTag) bool {
-	for i, t := range tags {
-		if t.Closing || t.Name != "title" {
-			continue
-		}
-		if body, ok := rawTextBetween(contents, tags, i); ok && strings.TrimSpace(body) != "" {
-			return true
-		}
-	}
-	return false
+func hasNonEmptyTitle(contents string, tags []htmlscan.Tag) bool {
+	return htmlscan.TitleText(contents, tags) != ""
 }
 
 // metaContent returns the content of the first <meta> whose keyAttr equals
 // want. Attribute order is the author's choice, so both are read by name.
-func metaContent(tags []htmlTag, keyAttr, want string) string {
-	for _, t := range tags {
-		if t.Closing || t.Name != "meta" {
-			continue
-		}
-		if strings.EqualFold(t.AttrValue(keyAttr), want) {
-			return t.AttrValue("content")
-		}
-	}
-	return ""
+func metaContent(tags []htmlscan.Tag, keyAttr, want string) string {
+	return htmlscan.MetaContent(tags, keyAttr, want)
 }
 
-func linkHref(tags []htmlTag, rel string) string {
-	for _, t := range tags {
-		if t.Closing || t.Name != "link" {
-			continue
-		}
-		if strings.EqualFold(t.AttrValue("rel"), rel) {
-			return t.AttrValue("href")
-		}
-	}
-	return ""
+func linkHref(tags []htmlscan.Tag, rel string) string {
+	return htmlscan.LinkHref(tags, rel)
 }
 
 // ───────────────────────────────── the hidden attribute actually hiding ──
@@ -839,11 +803,11 @@ var ruleHiddenIsEffective = Rule{
 		"it is hidden, which is the whole difficulty: nothing about the HTML looks wrong.",
 	Selects: selectsHTML,
 	ScanTree: func(rel, contents string, tree Tree) []Finding {
-		tags := tokenizeHTML(contents)
+		tags := htmlscan.Tokenize(contents)
 
 		// Only elements that ALSO carry a class can be outranked: a bare
 		// <p hidden> has no author rule targeting it, so the UA default holds.
-		var atRisk []htmlTag
+		var atRisk []htmlscan.Tag
 		for _, t := range tags {
 			if t.Closing || !t.HasAttr("hidden") {
 				continue
@@ -939,7 +903,7 @@ var ruleNoSelfReferentialLinks = Rule{
 
 		var findings []Finding
 		seen := map[string]bool{}
-		for _, t := range tokenizeHTML(contents) {
+		for _, t := range htmlscan.Tokenize(contents) {
 			if t.Closing || t.Name != "a" {
 				continue
 			}
@@ -1041,8 +1005,8 @@ var ruleNoMixedAuthStates = Rule{
 		"control only when the separate artefact is itself access-controlled.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		present := map[string][]htmlTag{}
-		for _, t := range tokenizeHTML(contents) {
+		present := map[string][]htmlscan.Tag{}
+		for _, t := range htmlscan.Tokenize(contents) {
 			if t.Closing {
 				continue
 			}

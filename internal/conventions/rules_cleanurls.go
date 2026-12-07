@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/ffreis-org/ffreis-seo-core/pkg/htmlscan"
 )
 
 const ruleNameNoHTMLExtensionURLs = "no-html-extension-urls"
@@ -51,7 +53,7 @@ var ruleNoHTMLExtensionURLs = Rule{
 		var findings []Finding
 		seen := map[string]bool{}
 
-		for _, t := range tokenizeHTML(contents) {
+		for _, t := range htmlscan.Tokenize(contents) {
 			if t.Closing {
 				continue
 			}

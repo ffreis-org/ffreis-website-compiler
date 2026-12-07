@@ -55,6 +55,15 @@ jobs:
       working-directory: "."
       scan-history: true
       upload-sarif: false
+  # KNOWN GAP (adopt-seo-core-engine): CodeQL's Go autobuild runs `go build`,
+  # which now needs to resolve the private github.com/ffreis-org/ffreis-seo-core
+  # module -- see go.mod's comment. general-codeql.yml has never accepted a
+  # goprivate/GIT_AUTH_TOKEN input (unlike go-test.yml, go-lint.yml,
+  # go-security.yml et al. in the sibling ffreis-workflows-go, or
+  # general-lefthook.yml in this same repo, which all got that treatment).
+  # This job will fail on its next scheduled run until that input is added
+  # upstream in devops/ffreis-workflows-general; not fixed here because the
+  # fleet rule is "never inline a copy of a shared CI job."
   codeql:
     if: ${{ github.event_name != 'pull_request' }}
     permissions:
@@ -69,10 +78,15 @@ jobs:
   govulncheck:
     permissions:
       contents: read
-    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-security.yml@86fd6e3b73fbe6d4f83280ef2661605d441a20e3 # v1.4.0
+    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-security.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
       go-version: "1.25.8"
       working-directory: "."
+      # govulncheck builds the module's call graph, so it needs to resolve
+      # the private ffreis-seo-core dependency -- see go.mod's comment.
+      goprivate: "github.com/ffreis-org/*"
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
 
   semgrep:
     permissions:
@@ -105,10 +119,13 @@ jobs:
   lint:
     permissions:
       contents: read
-    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-lint.yml@86fd6e3b73fbe6d4f83280ef2661605d441a20e3 # v1.4.0
+    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-lint.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
       go-version: "1.25.8"
       working-directory: "."
+      goprivate: "github.com/ffreis-org/*"
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
 
   snyk:
     if: false

@@ -23,48 +23,86 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  quick-checks:
-    permissions:
-      contents: read
-      pull-requests: read # for golangci-lint-action
-    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-quick-checks.yml@86fd6e3b73fbe6d4f83280ef2661605d441a20e3 # v1.4.0
+  # go-quick-checks.yml (fmt+lint+tidy bundled in one job) has never gained
+  # GOPRIVATE support -- see go.mod's comment on the ffreis-seo-core
+  # dependency. Split back into the three jobs it used to be, which DO
+  # support it, mirroring ffreis-seo-lambdas-go's devops-go-ci.yml (the
+  # fully-wired example of consuming a private ffreis-org Go module).
+  mod-tidy:
+    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-mod-tidy-check.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
+    with:
+      go-version: "1.25.8"
+      working-directory: "."
+      # ffreis-seo-core is a PRIVATE ffreis-org module, so the module resolver
+      # needs a credential for it. Same owner as this repo (both ffreis-org),
+      # but the CALLEE here (ffreis-workflows-go) lives under FelipeFuhr/, so
+      # `secrets: inherit` would resolve to EMPTY across that owner boundary --
+      # named passthrough below is required, not optional.
+      goprivate: "github.com/ffreis-org/*"
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+
+  fmt:
+    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-fmt.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
       go-version: "1.25.8"
       working-directory: "."
 
-  test:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    needs: [quick-checks]
+  lint:
+    needs: [fmt]
+    # go-lint's job requests pull-requests: read (golangci-lint-action fetches
+    # the PR). A called workflow cannot hold more permission than its caller,
+    # so a caller that grants less fails the WHOLE workflow at startup: no
+    # jobs, no log.
     permissions:
       contents: read
-      # go-test.yml@v1.4.0's job requests id-token: write for its L2 S3
-      # cache OIDC step (no-op when go-cache-s3 is false) — a reusable
-      # workflow's job can't request a permission the caller doesn't grant,
-      # or GitHub rejects the run outright with a startup_failure.
+      pull-requests: read
+    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-lint.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
+    with:
+      go-version: "1.25.8"
+      working-directory: "."
+      goprivate: "github.com/ffreis-org/*"
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+
+  test:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    needs: [fmt]
+    permissions:
+      contents: read
+      # go-test.yml's job requests id-token: write for its L2 S3 cache OIDC
+      # step (no-op when go-cache-s3 is false) — a reusable workflow's job
+      # can't request a permission the caller doesn't grant, or GitHub
+      # rejects the run outright with a startup_failure.
       id-token: write
-    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-test.yml@86fd6e3b73fbe6d4f83280ef2661605d441a20e3 # v1.4.0
+    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-test.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
       go-version: "1.25.8"
       working-directory: "."
       run-govulncheck: false
+      goprivate: "github.com/ffreis-org/*"
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
 
   # Whole-module (./...) line-coverage gate. Threshold 68, not the fleet's
-  # usual 75: this is a real, currently-passing floor (measured 69.3% after
-  # backfilling internal/pagination, internal/validatesanitycmd and
-  # internal/servecmd), not an aspirational one — see the COVERAGE_MIN
-  # comment in the Makefile. Keep this in sync with the Makefile's
-  # COVERAGE_MIN; they are two separate enforcement points for the same
-  # ratchet.
+  # usual 75: this is a real, currently-passing floor (measured 75.6% after
+  # adopting ffreis-seo-core's outputcheck/sitemap/htmlscan packages, up from
+  # 69.3% before — see the COVERAGE_MIN comment in the Makefile). Keep this in
+  # sync with the Makefile's COVERAGE_MIN; they are two separate enforcement
+  # points for the same ratchet.
   coverage:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    needs: [quick-checks]
+    needs: [fmt]
     permissions:
       contents: read
-    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-coverage.yml@86fd6e3b73fbe6d4f83280ef2661605d441a20e3 # v1.4.0
+    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-coverage.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
       go-version: "1.25.8"
       working-directory: "."
       coverage-threshold: 68
+      goprivate: "github.com/ffreis-org/*"
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
 
   # Replaces the old vacuous "integration" job (go-test.yml + test-tags:
   # integration): zero files anywhere carry the //go:build integration tag,
@@ -73,11 +111,14 @@ jobs:
   # an honest ::notice:: instead of a false pass.
   integration-coverage:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    needs: [quick-checks]
+    needs: [fmt]
     permissions:
       contents: read
-    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-integration-coverage.yml@86fd6e3b73fbe6d4f83280ef2661605d441a20e3 # v1.4.0
+    uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-integration-coverage.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
       go-version: "1.25.8"
       working-directory: "."
       coverage-threshold: 75
+      goprivate: "github.com/ffreis-org/*"
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
