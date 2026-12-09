@@ -63,6 +63,123 @@ func TestDisableSectionsHelpText_ListsEverySectionTableName(t *testing.T) {
 	}
 }
 
+func TestParseBuildOptions_SrcsetWidths(t *testing.T) {
+	t.Run("defaults apply when the flag is off", func(t *testing.T) {
+		opts, err := parseBuildOptions([]string{"-website-root", "."})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if opts.generateSrcset {
+			t.Error("expected generateSrcset to default to false")
+		}
+		if len(opts.srcsetWidths) != 0 {
+			t.Errorf("expected no widths parsed when -generate-srcset is not set, got %v", opts.srcsetWidths)
+		}
+	})
+
+	t.Run("default widths parsed when the flag is on", func(t *testing.T) {
+		opts, err := parseBuildOptions([]string{"-website-root", ".", "-generate-srcset"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !intSlicesEqual(opts.srcsetWidths, []int{480, 960}) {
+			t.Errorf("expected default widths [480 960], got %v", opts.srcsetWidths)
+		}
+		if opts.srcsetQuality != 80 {
+			t.Errorf("expected default quality 80, got %d", opts.srcsetQuality)
+		}
+		if opts.srcsetSizes != "100vw" {
+			t.Errorf("expected default sizes 100vw, got %q", opts.srcsetSizes)
+		}
+		if opts.cwebpBin != "cwebp" {
+			t.Errorf("expected default cwebp-bin \"cwebp\", got %q", opts.cwebpBin)
+		}
+	})
+
+	t.Run("custom ascending widths accepted", func(t *testing.T) {
+		opts, err := parseBuildOptions([]string{"-website-root", ".", "-generate-srcset", "-srcset-widths", "320,640,1024"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !intSlicesEqual(opts.srcsetWidths, []int{320, 640, 1024}) {
+			t.Errorf("expected [320 640 1024], got %v", opts.srcsetWidths)
+		}
+	})
+
+	t.Run("non-ascending widths rejected", func(t *testing.T) {
+		_, err := parseBuildOptions([]string{"-website-root", ".", "-generate-srcset", "-srcset-widths", "960,480"})
+		if err == nil {
+			t.Fatal("expected an error for non-ascending widths")
+		}
+	})
+
+	t.Run("duplicate widths rejected", func(t *testing.T) {
+		_, err := parseBuildOptions([]string{"-website-root", ".", "-generate-srcset", "-srcset-widths", "480,480"})
+		if err == nil {
+			t.Fatal("expected an error for duplicate (non-strictly-ascending) widths")
+		}
+	})
+
+	t.Run("non-integer width rejected", func(t *testing.T) {
+		_, err := parseBuildOptions([]string{"-website-root", ".", "-generate-srcset", "-srcset-widths", "480,wide"})
+		if err == nil {
+			t.Fatal("expected an error for a non-integer width")
+		}
+	})
+
+	t.Run("non-positive width rejected", func(t *testing.T) {
+		_, err := parseBuildOptions([]string{"-website-root", ".", "-generate-srcset", "-srcset-widths", "0,480"})
+		if err == nil {
+			t.Fatal("expected an error for a non-positive width")
+		}
+	})
+
+	t.Run("empty widths string rejected", func(t *testing.T) {
+		_, err := parseBuildOptions([]string{"-website-root", ".", "-generate-srcset", "-srcset-widths", ""})
+		if err == nil {
+			t.Fatal("expected an error when no widths remain and the flag is on")
+		}
+	})
+
+	t.Run("quality out of range rejected", func(t *testing.T) {
+		_, err := parseBuildOptions([]string{"-website-root", ".", "-generate-srcset", "-srcset-quality", "101"})
+		if err == nil {
+			t.Fatal("expected an error for a quality above 100")
+		}
+	})
+
+	t.Run("negative quality rejected", func(t *testing.T) {
+		_, err := parseBuildOptions([]string{"-website-root", ".", "-generate-srcset", "-srcset-quality", "-1"})
+		if err == nil {
+			t.Fatal("expected an error for a negative quality")
+		}
+	})
+
+	t.Run("empty cwebp-bin rejected", func(t *testing.T) {
+		_, err := parseBuildOptions([]string{"-website-root", ".", "-generate-srcset", "-cwebp-bin", "  "})
+		if err == nil {
+			t.Fatal("expected an error for a blank -cwebp-bin")
+		}
+	})
+
+	t.Run("custom cwebp-bin and sizes accepted", func(t *testing.T) {
+		opts, err := parseBuildOptions([]string{
+			"-website-root", ".", "-generate-srcset",
+			"-cwebp-bin", "/usr/local/bin/cwebp",
+			"-srcset-sizes", "(max-width: 600px) 100vw, 50vw",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if opts.cwebpBin != "/usr/local/bin/cwebp" {
+			t.Errorf("expected custom cwebp-bin, got %q", opts.cwebpBin)
+		}
+		if opts.srcsetSizes != "(max-width: 600px) 100vw, 50vw" {
+			t.Errorf("expected custom sizes, got %q", opts.srcsetSizes)
+		}
+	})
+}
+
 func TestParseBuildOptions_OutputTests(t *testing.T) {
 	t.Parallel()
 	opts, err := parseBuildOptions([]string{

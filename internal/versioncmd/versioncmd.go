@@ -179,6 +179,14 @@ var commands = []string{
 //   - sitemap-default-on: automatic sitemap.xml generation via
 //     -sitemap-base-url / site data base_url fallback, with no sitemap
 //     config file required
+//   - srcset-generation: -generate-srcset (+ -srcset-widths, -srcset-quality,
+//     -srcset-sizes, -cwebp-bin) — resizes local raster images into lossy
+//     WebP candidates and injects a srcset/sizes pair. REQUIRES the cwebp
+//     CLI on PATH: this is the compiler's first build-time dependency on an
+//     external binary (no pure-Go encoder produces lossy WebP), so this
+//     capability is exactly what a consumer CI should check for before
+//     passing the flag to a compiler ref that may predate both the feature
+//     and the toolchain requirement it brings.
 //   - strict-contract: -strict-contract
 //   - tracker-sdk-injection: -tracker-enabled (+ -tracker-sdk-version,
 //     -tracker-site-id, -tracker-endpoint, -tracker-cdn-base)
@@ -220,6 +228,7 @@ var capabilities = []string{
 	"section-registry",
 	"sibling-base-paths",
 	"sitemap-default-on",
+	"srcset-generation",
 	"strict-contract",
 	"tracker-sdk-injection",
 }
