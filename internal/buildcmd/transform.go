@@ -213,6 +213,15 @@ func transformPage(html string, opts buildOptions, assetsDir, pageName string, f
 	}
 	html = lazyHTML
 
+	// Now that the page's LCP candidate is marked, hint it in <head>. Must
+	// follow injectDefaultLazyLoading: on most pages the fetchpriority="high"
+	// it keys on is added there, not by the template, and running earlier saw
+	// only the author-marked minority — measured, three artwork pages and two
+	// service pages silently got no hint.
+	if opts.lcpImagePreload {
+		html = injectLCPImagePreload(html)
+	}
+
 	// LQIP: generate blurry thumbnails for above-fold images and swap to full on
 	// load. Tuned by the -lqip-* flags (see lqip.go); opts.lqip.enabled is
 	// honoured inside processLQIPImages, so -lqip=false needs no branch here.
@@ -429,6 +438,104 @@ func injectCachedScriptPreloads(html string) string {
 		return html
 	}
 	return headEndRE.ReplaceAllString(html, inject+headEndTag)
+}
+
+// injectLCPImagePreload inserts a <link rel="preload" as="image"> for the
+// page's Largest-Contentful-Paint candidate — the <img> carrying
+// fetchpriority="high", whether addPriorityHints put it there or an author did.
+//
+// It goes at the TOP of <head>, not before </head> like every other injection
+// in this file, and the position is the whole point. A preload hint is only
+// worth what it saves, and what it saves is the distance between where the
+// browser's preload scanner can first see the image URL and where the <img>
+// itself sits in the byte stream. On a page whose CSS this compiler has
+// inlined, that distance is most of the document. Measured on a built artwork
+// page of this fleet: 95,693 bytes total, of which 60,362 are one inlined
+// <style> starting at byte 2,908; </head> closes at 63,753 and the LCP <img>
+// is at 72,063. Injected before </head> the hint would land at 63,753 and buy
+// ~8KB. Injected after <head> opens it lands at ~900 and buys ~71KB — about
+// 355ms on the 1.6Mbps link this fleet's lightbox regressions were measured on.
+//
+// Three cases are deliberately skipped rather than guessed at:
+//
+//   - A srcset on the image. The browser then picks a candidate this hint
+//     cannot name, so a plain href preload can fetch a SECOND bitmap that is
+//     never used. Matching it would need imagesrcset/imagesizes; until the
+//     asset pipeline can discover srcset candidates at all (it fingerprints
+//     and copies `src` only) there is nothing to match, so no hint is emitted.
+//   - An external URL, consistent with injectCachedScriptPreloads: a
+//     cross-origin preload needs its own connection, which a preconnect —
+//     already emitted for font origins — serves better.
+//   - A data: URI with no data-src beside it, i.e. an image inlined by
+//     -raster-inline-threshold. It is already in the document; preloading the
+//     same bytes a second time is pure waste.
+//
+// The LQIP case is NOT skipped: there src holds the blur placeholder and
+// data-src the real bitmap, which is exactly the fetch worth starting early.
+//
+// Runs before fingerprintLocalAssets and before processLQIPImages: the href
+// copied out of the tag is the plain local path, which the fingerprint step
+// then rewrites to the same content hash as the <img> itself (it rewrites
+// rel="preload" hrefs — see fingerprint.go), so the hint hits exactly the
+// cache entry the <img> will. Same contract as injectCachedScriptPreloads.
+// Running ahead of LQIP also means src still holds the real bitmap rather than
+// the placeholder; the data-src branch below is for markup that defers by hand.
+func injectLCPImagePreload(html string) string {
+	href := lcpImagePreloadHref(html)
+	if href == "" {
+		return html
+	}
+	for _, m := range preloadTagRE.FindAllStringSubmatch(html, -1) {
+		if m[1] == href {
+			return html // already hinted, by an author or an earlier pass
+		}
+	}
+	loc := headOpenTagRE.FindStringIndex(html)
+	if loc == nil {
+		return html // no <head> (e.g. a fragment page); nothing to anchor to
+	}
+	at := loc[1]
+	// Stay after any <base href>, which injectBaseHref puts immediately after
+	// <head> opens. Today's hrefs are root-relative and so unaffected by it,
+	// but a <base> that preceded the hint tomorrow would silently change what
+	// the hint resolves to, and the ordering costs nothing to get right.
+	if b := baseHrefTagRE.FindStringIndex(html); b != nil && b[0] >= at && b[1] < len(html) {
+		at = b[1]
+	}
+	// And after <meta charset>, which has to stay inside the document's first
+	// 1024 bytes and is conventionally the first thing in <head> so the parser
+	// never has to restart on an encoding it guessed wrong. The hint is pure
+	// ASCII and so could not itself trigger that, but "nothing precedes the
+	// charset" is the rule worth keeping intact rather than the exception
+	// worth arguing. Costs the hint a few dozen bytes out of ~72,000.
+	if c := metaCharsetTagRE.FindStringIndex(html); c != nil && c[0] >= at && c[1] < len(html) {
+		at = c[1]
+	}
+	tag := `<link rel="preload" as="image" href="` + href + `" fetchpriority="high">`
+	return html[:at] + "\n    " + tag + html[at:]
+}
+
+// lcpImagePreloadHref returns the URL to preload for the page's LCP image
+// candidate, or "" when no hint should be emitted. See injectLCPImagePreload
+// for why each case is excluded.
+func lcpImagePreloadHref(html string) string {
+	for _, tag := range imgTagRE.FindAllString(html, -1) {
+		if !strings.EqualFold(getTagAttr(tag, "fetchpriority"), "high") {
+			continue
+		}
+		if getTagAttr(tag, "srcset") != "" {
+			return ""
+		}
+		href := getTagAttr(tag, "src")
+		if isDataURI(href) {
+			href = getTagAttr(tag, "data-src")
+		}
+		if href == "" || isDataURI(href) || isExternalRef(href) {
+			return ""
+		}
+		return href
+	}
+	return ""
 }
 
 // transformStylesheets applies position-based CSS loading: stylesheet links in <head>

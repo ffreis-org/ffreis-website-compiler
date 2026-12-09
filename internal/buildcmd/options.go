@@ -64,6 +64,14 @@ type buildOptions struct {
 	// compiler-rendered template and has no other way to reach the output.
 	passthroughFiles      []string
 	rasterInlineThreshold int
+
+	// lcpImagePreload controls injectLCPImagePreload. On by default; a site
+	// turns it off when it hand-authors its own image hints, or when a build
+	// is being compared against a frozen markup reference that predates the
+	// transform (vanessa-sogari-website's design-parity gate does exactly
+	// that -- a delivery hint counted as a skeleton node would read as design
+	// drift and fail a floor that only ratchets up).
+	lcpImagePreload bool
 	// lqip configures the blur-up placeholder pass (lqip.go): whether it runs
 	// at all, the placeholder's pixel width, its JPEG quality, the CSS blur
 	// and fade applied while the real image loads, and the colour transparent
@@ -141,6 +149,7 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	var cssSafelistFlag string
 	fs.StringVar(&cssSafelistFlag, "css-safelist", "", "path to a YAML file listing selector substrings (class/attribute patterns a client script toggles after load, e.g. .active, [hidden]) that -prune-unused-css-per-page always keeps regardless of static HTML presence; defaults to <website-root>/src/data/css-safelist.yaml if present")
 	fs.IntVar(&opts.rasterInlineThreshold, "raster-inline-threshold", 0, "inline local raster <img> files smaller than this many bytes as base64 data URIs; 0 to disable; skips LQIP-processed images and SVGs")
+	fs.BoolVar(&opts.lcpImagePreload, "lcp-image-preload", true, "inject a <link rel=\"preload\" as=\"image\"> at the top of <head> for the page's fetchpriority=\"high\" image, so the preload scanner finds it without parsing the inlined stylesheet first; -lcp-image-preload=false to opt out")
 
 	// LQIP (blur-up placeholders for loading="eager" images). On by default —
 	// these flags tune it, and -lqip=false is the opt-out. The defaults are

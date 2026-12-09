@@ -154,3 +154,23 @@ func TestParseBuildOptions_RejectsBadLQIPValues(t *testing.T) {
 		})
 	}
 }
+
+func TestParseBuildOptions_LCPImagePreloadDefaultsOn(t *testing.T) {
+	opts, err := parseBuildOptions([]string{"-website-root", "."})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if !opts.lcpImagePreload {
+		t.Error("expected -lcp-image-preload on by default")
+	}
+}
+
+func TestParseBuildOptions_LCPImagePreloadOptOut(t *testing.T) {
+	opts, err := parseBuildOptions([]string{"-website-root", ".", "-lcp-image-preload=false"})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if opts.lcpImagePreload {
+		t.Error("expected -lcp-image-preload=false to disable the hint")
+	}
+}

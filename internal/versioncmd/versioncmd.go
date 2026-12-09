@@ -208,6 +208,11 @@ var capabilities = []string{
 	// it gets a green build whose Largest Contentful Paint waits on a request
 	// the browser could have started immediately — wrong output, no error.
 	"lcp-image-priority",
+	// And the <link rel="preload" as="image"> that goes with it, at the TOP of
+	// <head>. Same criterion as its sibling above, and the same magnitude: with
+	// CSS inlined, the <img> is tens of kilobytes past </head>, so a ref without
+	// this builds green and still discovers its own LCP image last.
+	"lcp-image-preload",
 	"listings-detail-pages",
 	// The -lqip-* flags (width, quality, blur, fade, matte, and -lqip=false
 	// itself). A site passing one to a ref that predates them gets a loud
