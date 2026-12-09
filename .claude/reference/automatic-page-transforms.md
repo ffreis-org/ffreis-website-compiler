@@ -202,13 +202,40 @@ review rather than by a transform.
 
 ### 5. LQIP — blur-up placeholders for above-fold images (`lqip.go`)
 
+On by default; **`-lqip=false`** is the opt-out, and the `-lqip-*` flags below tune it.
+
 For every `<img loading="eager" src="local.file">` (raster only — SVGs skipped):
-- Decodes the image, scales to 20 px wide (nearest-neighbour), encodes as quality-20 JPEG.
+- Decodes the image and scales it to **`-lqip-width`** px wide (default 20) by
+  averaging each destination pixel's whole source block, encoding the result as a
+  **`-lqip-quality`** JPEG (default 20).
 - Replaces `src` with the base64 data URI (shows the blurry thumbnail immediately),
   moves the original path to `data-src`.
-- Adds `class="lqip-pending"` (CSS: `filter: blur(8px); transition: filter .3s`).
+- Adds `class="lqip-pending"`, and injects the one rule that styles it:
+  `filter: blur(<-lqip-blur>px); transition: filter <-lqip-fade-ms>ms ease`
+  (defaults 8px / 300ms). Set both to 0 and no `<style>` is injected at all.
 - Injects one `<style>` block and one `<script>` block per page: the script swaps in
   the full image (from `data-src`) when it loads, removing the blur class.
+
+Three things about this are decisions rather than details:
+
+- **The placeholder's height is rounded, not truncated.** A 1600×1110 source at
+  width 20 is 13.875 px tall; flooring it to 13 gave the placeholder an aspect
+  ratio 6.7% off the real image, so the picture visibly changed shape as it
+  sharpened. (Vanessa, 2026-12-08, on vanessasogari.com's artwork lightbox.)
+- **Transparency is flattened onto `-lqip-matte`** (default `#ffffff`). JPEG has
+  no alpha channel, so a cut-out PNG/WebP has to land on some colour, and the
+  straight premultiplied copy this used to do made transparent mean *black* — a
+  black slab in the placeholder for a cut-out on a light page. A dark-ground
+  site should pass its own background colour.
+- **Keying on `loading="eager"` is not configurable**, because the injected
+  script starts every placeholder's real fetch immediately: a placeholder on a
+  `loading="lazy"` image would defeat the deferral that attribute asks for. Opt
+  an image in by marking it eager; opt the site out with `-lqip=false`.
+
+A site whose CSS sizes an image with `inline-size: auto` (or `width: auto`) is
+the one case that needs care: `auto` resolves against the **loaded bitmap**, so
+for as long as the placeholder is the bitmap, that element is 20 px wide. Pin the
+axis for `.lqip-pending`, or turn the pass off.
 
 Requires `golang.org/x/image/webp` for WebP decode. JPEG and PNG use stdlib.
 Runs before fingerprinting so `data-src` gets fingerprinted to the hashed filename.

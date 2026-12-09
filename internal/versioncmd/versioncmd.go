@@ -209,6 +209,12 @@ var capabilities = []string{
 	// the browser could have started immediately — wrong output, no error.
 	"lcp-image-priority",
 	"listings-detail-pages",
+	// The -lqip-* flags (width, quality, blur, fade, matte, and -lqip=false
+	// itself). A site passing one to a ref that predates them gets a loud
+	// "flag provided but not defined" rather than wrong output, so this entry
+	// is here to be asserted BEFORE the flag is added to a deploy, the same
+	// reason "passthrough-files" is.
+	"lqip-tuning",
 	"output-tests",
 	"passthrough-files",
 	"per-page-css",

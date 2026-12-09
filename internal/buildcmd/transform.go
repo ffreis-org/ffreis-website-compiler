@@ -213,8 +213,10 @@ func transformPage(html string, opts buildOptions, assetsDir, pageName string, f
 	}
 	html = lazyHTML
 
-	// LQIP: generate blurry thumbnails for above-fold images and swap to full on load.
-	lqipHTML, err := processLQIPImages(html, assetsDir)
+	// LQIP: generate blurry thumbnails for above-fold images and swap to full on
+	// load. Tuned by the -lqip-* flags (see lqip.go); opts.lqip.enabled is
+	// honoured inside processLQIPImages, so -lqip=false needs no branch here.
+	lqipHTML, err := processLQIPImages(html, assetsDir, opts.lqip)
 	if err != nil {
 		return "", nil, fmt.Errorf("processing LQIP images: %w", err)
 	}
