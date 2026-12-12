@@ -3,6 +3,7 @@ package buildcmd
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -155,7 +156,7 @@ var manifestFiles = []string{fileManifestJSON, fileSiteWebmanifest}
 // file: even a manifest with no icons key is still re-written to dstRoot
 // (unchanged), so its presence in dist keeps matching its presence in srcRoot
 // exactly as copyExistingFiles would have produced.
-func writeManifestFiles(srcRoot, dstRoot, basePath string, toCopy map[string]string) error {
+func writeManifestFiles(srcRoot, dstRoot, basePath string, toCopy map[string]string, logger *slog.Logger) error {
 	for _, file := range manifestFiles {
 		src := filepath.Join(srcRoot, file)
 		data, err := os.ReadFile(src)
@@ -166,7 +167,7 @@ func writeManifestFiles(srcRoot, dstRoot, basePath string, toCopy map[string]str
 			return err
 		}
 
-		rewritten, err := fingerprintManifestIcons(data, srcRoot, basePath, toCopy)
+		rewritten, err := fingerprintManifestIcons(data, srcRoot, basePath, file, toCopy, logger)
 		if err != nil {
 			return fmt.Errorf("fingerprinting icons in %s: %w", file, err)
 		}

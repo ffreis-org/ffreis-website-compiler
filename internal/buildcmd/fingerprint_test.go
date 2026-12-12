@@ -1,7 +1,9 @@
 package buildcmd
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -505,7 +507,7 @@ func TestFingerprintManifestIcons_RewritesIconSrc(t *testing.T) {
 	manifest := []byte(`{"name":"App","icons":[{"src":"/images/logo-256.png","sizes":"256x256","type":"image/png"}]}`)
 	toCopy := make(map[string]string)
 
-	got, err := fingerprintManifestIcons(manifest, dir, "", toCopy)
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -540,7 +542,7 @@ func TestFingerprintManifestIcons_MultipleIconsAllRewritten(t *testing.T) {
 	]}`)
 	toCopy := make(map[string]string)
 
-	got, err := fingerprintManifestIcons(manifest, dir, "", toCopy)
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -559,7 +561,7 @@ func TestFingerprintManifestIcons_NoIconsKeyLeftByteForByteUnchanged(t *testing.
 	manifest := []byte(`{"name":"Example"}`)
 	toCopy := make(map[string]string)
 
-	got, err := fingerprintManifestIcons(manifest, dir, "", toCopy)
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -576,7 +578,7 @@ func TestFingerprintManifestIcons_EmptyIconsArrayIsNoop(t *testing.T) {
 	manifest := []byte(`{"name":"Example","icons":[]}`)
 	toCopy := make(map[string]string)
 
-	got, err := fingerprintManifestIcons(manifest, dir, "", toCopy)
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -590,7 +592,7 @@ func TestFingerprintManifestIcons_NonArrayIconsIsNoop(t *testing.T) {
 	manifest := []byte(`{"name":"Example","icons":"not-an-array"}`)
 	toCopy := make(map[string]string)
 
-	got, err := fingerprintManifestIcons(manifest, dir, "", toCopy)
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -604,7 +606,7 @@ func TestFingerprintManifestIcons_InvalidJSONLeftUnchanged(t *testing.T) {
 	manifest := []byte(`{not valid json`)
 	toCopy := make(map[string]string)
 
-	got, err := fingerprintManifestIcons(manifest, dir, "", toCopy)
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -617,7 +619,7 @@ func TestFingerprintManifestIcons_EmptyManifestLeftUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	toCopy := make(map[string]string)
 
-	got, err := fingerprintManifestIcons([]byte{}, dir, "", toCopy)
+	got, err := fingerprintManifestIcons([]byte{}, dir, "", "site.webmanifest", toCopy, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -631,7 +633,7 @@ func TestFingerprintManifestIcons_IconMissingSrcFieldSkipped(t *testing.T) {
 	manifest := []byte(`{"icons":[{"sizes":"192x192"}]}`)
 	toCopy := make(map[string]string)
 
-	got, err := fingerprintManifestIcons(manifest, dir, "", toCopy)
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -648,7 +650,7 @@ func TestFingerprintManifestIcons_MissingAssetLeftAsIs(t *testing.T) {
 	manifest := []byte(`{"icons":[{"src":"/images/ghost.png"}]}`)
 	toCopy := make(map[string]string)
 
-	got, err := fingerprintManifestIcons(manifest, dir, "", toCopy)
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -660,12 +662,46 @@ func TestFingerprintManifestIcons_MissingAssetLeftAsIs(t *testing.T) {
 	}
 }
 
+func TestFingerprintManifestIcons_MissingAssetLogsWarning(t *testing.T) {
+	dir := t.TempDir()
+	manifest := []byte(`{"icons":[{"src":"/images/ghost.png"}]}`)
+	toCopy := make(map[string]string)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	if _, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, logger); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "site.webmanifest") || !strings.Contains(logged, "/images/ghost.png") {
+		t.Errorf("expected a warning naming the manifest and the unresolved src, got: %s", logged)
+	}
+}
+
+func TestFingerprintManifestIcons_ExternalAndDataURISrcNoWarning(t *testing.T) {
+	dir := t.TempDir()
+	manifest := []byte(`{"icons":[
+		{"src":"https://cdn.example.com/icon.png"},
+		{"src":"data:image/png;base64,abc"}
+	]}`)
+	toCopy := make(map[string]string)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	if _, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, logger); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if logBuf.Len() != 0 {
+		t.Errorf("expected no warning for external/data-URI icon srcs, got: %s", logBuf.String())
+	}
+}
+
 func TestFingerprintManifestIcons_BasePathPrependedToAbsoluteSrc(t *testing.T) {
 	dir := newFingerprintDir(t, map[string]string{"images/logo.png": "p"})
 	manifest := []byte(`{"icons":[{"src":"/images/logo.png"}]}`)
 	toCopy := make(map[string]string)
 
-	got, err := fingerprintManifestIcons(manifest, dir, "/en", toCopy)
+	got, err := fingerprintManifestIcons(manifest, dir, "/en", "site.webmanifest", toCopy, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -687,7 +723,7 @@ func TestFingerprintManifestIcons_SameIconTwiceHashedOnce(t *testing.T) {
 	manifest := []byte(`{"icons":[{"src":"/images/logo.png","sizes":"192x192"},{"src":"/images/logo.png","sizes":"512x512"}]}`)
 	toCopy := make(map[string]string)
 
-	if _, err := fingerprintManifestIcons(manifest, dir, "", toCopy); err != nil {
+	if _, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(toCopy) != 1 {

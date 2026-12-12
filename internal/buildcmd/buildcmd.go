@@ -526,7 +526,7 @@ func writePages(logger *slog.Logger, opts buildOptions, pages []sitegen.PageTemp
 	// writeHashedAssets pass below. Gated the same way maybeCopyAssets is: no
 	// static assets at all means no manifest processing either.
 	if opts.copyAssets && !opts.inlineAssets {
-		if err := writeManifestFiles(assetsDir, opts.outDir, opts.basePath, allToCopy); err != nil {
+		if err := writeManifestFiles(assetsDir, opts.outDir, opts.basePath, allToCopy, logger); err != nil {
 			return fmt.Errorf("writing manifest files: %w", err)
 		}
 	}
