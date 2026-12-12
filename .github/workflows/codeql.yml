@@ -9,11 +9,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # CodeQL's Go autobuild runs `go build`, which needs to resolve the
+  # private github.com/ffreis-org/ffreis-seo-core module -- see go.mod's
+  # comment. general-codeql.yml now carries a goprivate/GIT_AUTH_TOKEN input
+  # (devops/ffreis-workflows-general PR #186).
+  #
+  # Pinned to #186's merged commit on ffreis-workflows-general's main
+  # (4f6fc5e...), ahead of its next release tag -- re-pin to that tag once
+  # cut.
   codeql:
     permissions:
       contents: read
       security-events: write
       actions: read
-    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-codeql.yml@3858e9e74c805067e454740b195372c7195f333b # v1.5.0
+    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-codeql.yml@4f6fc5e6d4438bbef3e46dd30adb146879e0d2d3
     with:
       languages: "go"
+      goprivate: "github.com/ffreis-org/*"
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}

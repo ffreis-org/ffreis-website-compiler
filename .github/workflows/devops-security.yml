@@ -55,25 +55,22 @@ jobs:
       working-directory: "."
       scan-history: true
       upload-sarif: false
-  # KNOWN GAP (adopt-seo-core-engine): CodeQL's Go autobuild runs `go build`,
-  # which now needs to resolve the private github.com/ffreis-org/ffreis-seo-core
-  # module -- see go.mod's comment. general-codeql.yml has never accepted a
-  # goprivate/GIT_AUTH_TOKEN input (unlike go-test.yml, go-lint.yml,
-  # go-security.yml et al. in the sibling ffreis-workflows-go, or
-  # general-lefthook.yml in this same repo, which all got that treatment).
-  # This job will fail on its next scheduled run until that input is added
-  # upstream in devops/ffreis-workflows-general; not fixed here because the
-  # fleet rule is "never inline a copy of a shared CI job."
+  # CodeQL's Go autobuild runs `go build`, which needs to resolve the
+  # private github.com/ffreis-org/ffreis-seo-core module -- see go.mod's
+  # comment and codeql.yml's identical fix for the pin note.
   codeql:
     if: ${{ github.event_name != 'pull_request' }}
     permissions:
       actions: read
       contents: read
       security-events: write
-    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-codeql.yml@3858e9e74c805067e454740b195372c7195f333b # v1.5.0
+    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-codeql.yml@4f6fc5e6d4438bbef3e46dd30adb146879e0d2d3
     with:
       languages: "go"
       source-root: "."
+      goprivate: "github.com/ffreis-org/*"
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
 
   govulncheck:
     permissions:

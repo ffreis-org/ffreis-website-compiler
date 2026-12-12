@@ -25,30 +25,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # KNOWN GAP (adopt-seo-core-engine): containers/Dockerfile.cli's builder
-  # stage runs `go build ./cmd/website-compiler`, which now needs to resolve
-  # the private github.com/ffreis-org/ffreis-seo-core module -- see go.mod's
-  # comment. container-build.yml has no mechanism for injecting a Go module
-  # credential into the build (only plain --build-arg, which would bake
-  # FLEET_READ_TOKEN into the image's layer history -- not an acceptable
-  # trade). This job will fail until either container-build.yml gains
-  # BuildKit --secret support (devops/ffreis-workflows-container) or this
-  # repo's packaging moves to copying a runner-built binary into the image
-  # instead of compiling from source inside it. Not fixed here: both are
-  # bigger changes than this adoption pass, and the fleet rule is "never
-  # inline a copy of a shared CI job."
+  # containers/Dockerfile.cli's builder stage runs `go build
+  # ./cmd/website-compiler`, which needs to resolve the private
+  # github.com/ffreis-org/ffreis-seo-core module -- see go.mod's comment.
+  # container-build.yml now carries a goprivate input (plain --build-arg --
+  # it's not sensitive) and a GIT_AUTH_TOKEN secret, delivered to the build
+  # ONLY via a BuildKit secret mount (devops/ffreis-workflows-container
+  # PR #75), never a --build-arg -- Dockerfile.cli's builder stage has a
+  # matching `RUN --mount=type=secret,id=github_token` for it.
+  #
+  # Pinned to #75's merged commit on ffreis-workflows-container's main
+  # (f242b16...), ahead of its next release tag -- re-pin to that tag once
+  # cut.
   docker:
     permissions:
       contents: read
       packages: write
-    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@9de70bedfbb3de1cb0dfb5a4943b44c9fcf81042
+    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@f242b1658da7d139e40d8e6c3fd6c9c94834f013
     with:
       image: "website-compiler-cli"
       containerfile: "containers/Dockerfile.cli"
       context: "."
       skip-if-missing: true
       push: false
+      goprivate: "github.com/ffreis-org/*"
       build-args: |-
         BUILDER_IMAGE=${{ vars.WEBSITE_COMPILER_BUILDER_IMAGE || 'golang:1.25.8-bookworm' }}
         RUNTIME_IMAGE=${{ vars.WEBSITE_COMPILER_RUNTIME_IMAGE || 'debian:bookworm-slim' }}
-    secrets: inherit
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
