@@ -16,11 +16,11 @@ jobs:
   # Same as e2e.yml -- `go run ./cmd/build-static` needs the private
   # ffreis-seo-core module, and general-run-commands.yml now carries a
   # goprivate/GIT_AUTH_TOKEN input (devops/ffreis-workflows-general #186).
-  # See e2e.yml's comment for the pin-bump note once #186 merges.
+  # See e2e.yml's comment for the pin note.
   examples:
     permissions:
       contents: read
-    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-run-commands.yml@c2a9749537587093d0bf8b1e938edfaeaf097588
+    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-run-commands.yml@4f6fc5e6d4438bbef3e46dd30adb146879e0d2d3
     with:
       working-directory: "."
       setup-go: true

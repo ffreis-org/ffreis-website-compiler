@@ -34,14 +34,14 @@ jobs:
   # PR #75), never a --build-arg -- Dockerfile.cli's builder stage has a
   # matching `RUN --mount=type=secret,id=github_token` for it.
   #
-  # TEMPORARY PIN: ebc783e0f3323bcdfa5b52fac05d18ee8b7f5d49 is PR #75's
-  # branch tip, not yet merged/tagged -- re-pin to the next
-  # ffreis-workflows-container release tag once #75 merges.
+  # Pinned to #75's merged commit on ffreis-workflows-container's main
+  # (f242b16...), ahead of its next release tag -- re-pin to that tag once
+  # cut.
   docker:
     permissions:
       contents: read
       packages: write
-    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@ebc783e0f3323bcdfa5b52fac05d18ee8b7f5d49
+    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@f242b1658da7d139e40d8e6c3fd6c9c94834f013
     with:
       image: "website-compiler-cli"
       containerfile: "containers/Dockerfile.cli"

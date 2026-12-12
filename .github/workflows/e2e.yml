@@ -25,15 +25,14 @@ jobs:
   # GIT_AUTH_TOKEN input (devops/ffreis-workflows-general PR #186), mirroring
   # go-test.yml et al. and this repo's own general-lefthook.yml.
   #
-  # TEMPORARY PIN: c2a9749537587093d0bf8b1e938edfaeaf097588 is PR #186's
-  # branch tip, not yet merged/tagged -- re-pin to the next
-  # ffreis-workflows-general release tag once #186 merges, same as every
-  # other @<sha> pin in this file's siblings.
+  # Pinned to #186's merged commit on ffreis-workflows-general's main
+  # (4f6fc5e...), ahead of its next release tag -- re-pin to that tag once
+  # cut, same as every other @<sha> pin in this file's siblings.
   e2e:
     if: ${{ !github.event.pull_request.draft }}
     permissions:
       contents: read
-    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-run-commands.yml@c2a9749537587093d0bf8b1e938edfaeaf097588
+    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-run-commands.yml@4f6fc5e6d4438bbef3e46dd30adb146879e0d2d3
     with:
       working-directory: "."
       setup-go: true

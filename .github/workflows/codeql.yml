@@ -14,15 +14,15 @@ jobs:
   # comment. general-codeql.yml now carries a goprivate/GIT_AUTH_TOKEN input
   # (devops/ffreis-workflows-general PR #186).
   #
-  # TEMPORARY PIN: c2a9749537587093d0bf8b1e938edfaeaf097588 is PR #186's
-  # branch tip, not yet merged/tagged -- re-pin to the next
-  # ffreis-workflows-general release tag once #186 merges.
+  # Pinned to #186's merged commit on ffreis-workflows-general's main
+  # (4f6fc5e...), ahead of its next release tag -- re-pin to that tag once
+  # cut.
   codeql:
     permissions:
       contents: read
       security-events: write
       actions: read
-    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-codeql.yml@c2a9749537587093d0bf8b1e938edfaeaf097588
+    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-codeql.yml@4f6fc5e6d4438bbef3e46dd30adb146879e0d2d3
     with:
       languages: "go"
       goprivate: "github.com/ffreis-org/*"

@@ -57,14 +57,14 @@ jobs:
       upload-sarif: false
   # CodeQL's Go autobuild runs `go build`, which needs to resolve the
   # private github.com/ffreis-org/ffreis-seo-core module -- see go.mod's
-  # comment and codeql.yml's identical fix for the pin-bump note.
+  # comment and codeql.yml's identical fix for the pin note.
   codeql:
     if: ${{ github.event_name != 'pull_request' }}
     permissions:
       actions: read
       contents: read
       security-events: write
-    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-codeql.yml@c2a9749537587093d0bf8b1e938edfaeaf097588
+    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-codeql.yml@4f6fc5e6d4438bbef3e46dd30adb146879e0d2d3
     with:
       languages: "go"
       source-root: "."
