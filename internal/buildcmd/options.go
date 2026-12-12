@@ -64,14 +64,28 @@ type buildOptions struct {
 	// compiler-rendered template and has no other way to reach the output.
 	passthroughFiles      []string
 	rasterInlineThreshold int
-	siblingBasePaths      []string
-	runtimePrefixes       []string
-	mirrorExternalAssets  bool
-	mirroredAssetsDir     string
-	enableSanity          bool
-	strictContract        bool
-	runOutputTests        bool
-	outputTestManifest    string
+
+	// lcpImagePreload controls injectLCPImagePreload. On by default; a site
+	// turns it off when it hand-authors its own image hints, or when a build
+	// is being compared against a frozen markup reference that predates the
+	// transform (vanessa-sogari-website's design-parity gate does exactly
+	// that -- a delivery hint counted as a skeleton node would read as design
+	// drift and fail a floor that only ratchets up).
+	lcpImagePreload bool
+	// lqip configures the blur-up placeholder pass (lqip.go): whether it runs
+	// at all, the placeholder's pixel width, its JPEG quality, the CSS blur
+	// and fade applied while the real image loads, and the colour transparent
+	// source pixels are flattened onto. Defaults come from
+	// defaultLQIPOptions(); the -lqip-* flags override each field.
+	lqip                 lqipOptions
+	siblingBasePaths     []string
+	runtimePrefixes      []string
+	mirrorExternalAssets bool
+	mirroredAssetsDir    string
+	enableSanity         bool
+	strictContract       bool
+	runOutputTests       bool
+	outputTestManifest   string
 	// disabledSections lists content sections (see sectionTable in sections.go
 	// for the current set) to hide: their pages, nav/footer entries, home-page
 	// blocks, and sitemap URLs are omitted. Injected into siteData as
@@ -135,6 +149,18 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	var cssSafelistFlag string
 	fs.StringVar(&cssSafelistFlag, "css-safelist", "", "path to a YAML file listing selector substrings (class/attribute patterns a client script toggles after load, e.g. .active, [hidden]) that -prune-unused-css-per-page always keeps regardless of static HTML presence; defaults to <website-root>/src/data/css-safelist.yaml if present")
 	fs.IntVar(&opts.rasterInlineThreshold, "raster-inline-threshold", 0, "inline local raster <img> files smaller than this many bytes as base64 data URIs; 0 to disable; skips LQIP-processed images and SVGs")
+	fs.BoolVar(&opts.lcpImagePreload, "lcp-image-preload", true, "inject a <link rel=\"preload\" as=\"image\"> at the top of <head> for the page's fetchpriority=\"high\" image, so the preload scanner finds it without parsing the inlined stylesheet first; -lcp-image-preload=false to opt out")
+
+	// LQIP (blur-up placeholders for loading="eager" images). On by default —
+	// these flags tune it, and -lqip=false is the opt-out. The defaults are
+	// the same constants defaultLQIPOptions() reads, so the two cannot drift.
+	fs.BoolVar(&opts.lqip.enabled, "lqip", true, "generate a tiny blurred placeholder for each local loading=\"eager\" raster image and swap in the full image once it loads; -lqip=false ships the real src directly, which a site whose CSS sizes an image from its intrinsic dimensions may need (a placeholder's intrinsic size is the placeholder's)")
+	fs.IntVar(&opts.lqip.width, "lqip-width", defaultLQIPWidth, fmt.Sprintf("width in pixels of the inlined blur-up placeholder (height follows the source's aspect ratio; a narrower source is never upscaled). Bigger is a better preview and more base64 in every page that shows the image; max %d", maxLQIPWidth))
+	fs.IntVar(&opts.lqip.quality, "lqip-quality", defaultLQIPQuality, "JPEG quality (1-100) of the inlined blur-up placeholder; low on purpose, since the result is blurred before anyone sees it")
+	fs.Float64Var(&opts.lqip.blur, "lqip-blur", defaultLQIPBlur, "CSS blur radius in px applied to the placeholder while the real image loads; 0 ships a visibly pixelated preview instead")
+	fs.IntVar(&opts.lqip.fadeMS, "lqip-fade-ms", defaultLQIPFadeMS, "milliseconds the placeholder's blur takes to clear once the full image has loaded; 0 clears it instantly")
+	var lqipMatteFlag string
+	fs.StringVar(&lqipMatteFlag, "lqip-matte", defaultLQIPMatte, "hex colour (#rgb or #rrggbb) that transparent source pixels are flattened onto, since JPEG has no alpha channel; default white suits a light page ground, a dark-ground site should pass its own background")
 	var siblingBasePathsFlag string
 	fs.StringVar(&siblingBasePathsFlag, "sibling-base-paths", "", "comma-separated URL prefixes of sibling deployments sharing the same CloudFront distribution (e.g. 'en,jp'); links under these prefixes are skipped by the internal link checker")
 	var runtimePrefixesFlag string
@@ -196,6 +222,15 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	}
 
 	if err := validateMockContentPaths(opts); err != nil {
+		return buildOptions{}, err
+	}
+
+	matte, err := parseHexRGB(lqipMatteFlag)
+	if err != nil {
+		return buildOptions{}, fmt.Errorf("-lqip-matte: %w", err)
+	}
+	opts.lqip.matte = matte
+	if err := opts.lqip.validate(); err != nil {
 		return buildOptions{}, err
 	}
 
