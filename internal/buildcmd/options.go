@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"ffreis-website-compiler/internal/cmdutil"
@@ -64,14 +65,36 @@ type buildOptions struct {
 	// compiler-rendered template and has no other way to reach the output.
 	passthroughFiles      []string
 	rasterInlineThreshold int
-	siblingBasePaths      []string
-	runtimePrefixes       []string
-	mirrorExternalAssets  bool
-	mirroredAssetsDir     string
-	enableSanity          bool
-	strictContract        bool
-	runOutputTests        bool
-	outputTestManifest    string
+	// generateSrcset, when true, generates resized lossy WebP variants
+	// (srcsetWidths, plus the source image's own width as an uncapped top
+	// rung) for local raster <img> tags wide enough to benefit, and injects
+	// srcset/sizes attributes — see srcset.go. Off by default: an existing
+	// site's build output is byte-for-byte unchanged until this is set.
+	//
+	// Requires the cwebp CLI (system package "webp") on PATH — see
+	// -cwebp-bin — because no pure-Go encoder produces lossy WebP today;
+	// golang.org/x/image/webp (already a dependency, used by lqip.go) is
+	// decode-only. This is the compiler's first build-time dependency on an
+	// external binary; see .claude/reference/automatic-page-transforms.md.
+	generateSrcset bool
+	srcsetWidths   []int // ascending, validated in parseBuildOptions
+	srcsetQuality  int   // cwebp -q value, 0-100
+	srcsetSizes    string
+	cwebpBin       string
+	// srcsetGen is populated by prepareBuild from the fields above (nil when
+	// generateSrcset is false) and carries the cross-page dedup cache so the
+	// same source image is only ever encoded once per build — see srcset.go.
+	// Mirrors sharedScripts below: a field populated at runtime rather than
+	// directly by flag parsing, read by transformPage via opts.
+	srcsetGen            *srcsetGenerator
+	siblingBasePaths     []string
+	runtimePrefixes      []string
+	mirrorExternalAssets bool
+	mirroredAssetsDir    string
+	enableSanity         bool
+	strictContract       bool
+	runOutputTests       bool
+	outputTestManifest   string
 	// disabledSections lists content sections (see sectionTable in sections.go
 	// for the current set) to hide: their pages, nav/footer entries, home-page
 	// blocks, and sitemap URLs are omitted. Injected into siteData as
@@ -135,6 +158,12 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	var cssSafelistFlag string
 	fs.StringVar(&cssSafelistFlag, "css-safelist", "", "path to a YAML file listing selector substrings (class/attribute patterns a client script toggles after load, e.g. .active, [hidden]) that -prune-unused-css-per-page always keeps regardless of static HTML presence; defaults to <website-root>/src/data/css-safelist.yaml if present")
 	fs.IntVar(&opts.rasterInlineThreshold, "raster-inline-threshold", 0, "inline local raster <img> files smaller than this many bytes as base64 data URIs; 0 to disable; skips LQIP-processed images and SVGs")
+	fs.BoolVar(&opts.generateSrcset, "generate-srcset", false, "generate resized lossy WebP srcset candidates for local raster <img> tags wide enough to benefit (see -srcset-widths), and inject srcset/sizes attributes; each candidate gets the same content-hash fingerprint+copy treatment as every other local asset. REQUIRES the cwebp CLI (system package \"webp\") on PATH -- see -cwebp-bin; the build fails fast with an actionable error if it is missing. Off by default: existing build output is unchanged until this is set")
+	var srcsetWidthsFlag string
+	fs.StringVar(&srcsetWidthsFlag, "srcset-widths", "480,960", "comma-separated ascending pixel widths for -generate-srcset candidates, narrowest first; the source image's own intrinsic width is always added as an uncapped top rung, and a configured width >= that intrinsic width is dropped (never upscaled). Only used when -generate-srcset is set")
+	fs.IntVar(&opts.srcsetQuality, "srcset-quality", 80, "cwebp -q value (0-100) for -generate-srcset candidates. Only used when -generate-srcset is set")
+	fs.StringVar(&opts.srcsetSizes, "srcset-sizes", "100vw", "sizes attribute value written on every <img> -generate-srcset adds a srcset to; this compiler has no page-layout information, so one site-wide value is the opt-in's extent of art-direction. An <img> whose template already wrote a sizes attribute keeps it unchanged. Only used when -generate-srcset is set")
+	fs.StringVar(&opts.cwebpBin, "cwebp-bin", "cwebp", "name or path of the cwebp binary used to encode -generate-srcset candidates. Only used when -generate-srcset is set")
 	var siblingBasePathsFlag string
 	fs.StringVar(&siblingBasePathsFlag, "sibling-base-paths", "", "comma-separated URL prefixes of sibling deployments sharing the same CloudFront distribution (e.g. 'en,jp'); links under these prefixes are skipped by the internal link checker")
 	var runtimePrefixesFlag string
@@ -199,6 +228,23 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 		return buildOptions{}, err
 	}
 
+	if opts.generateSrcset {
+		widths, err := parseSrcsetWidths(srcsetWidthsFlag)
+		if err != nil {
+			return buildOptions{}, err
+		}
+		if len(widths) == 0 {
+			return buildOptions{}, fmt.Errorf("-srcset-widths: at least one width is required when -generate-srcset is set")
+		}
+		opts.srcsetWidths = widths
+		if opts.srcsetQuality < 0 || opts.srcsetQuality > 100 {
+			return buildOptions{}, fmt.Errorf("-srcset-quality: must be between 0 and 100, got %d", opts.srcsetQuality)
+		}
+		if strings.TrimSpace(opts.cwebpBin) == "" {
+			return buildOptions{}, fmt.Errorf("-cwebp-bin: must not be empty")
+		}
+	}
+
 	if assetsDirFlag == "" && siteDirFlag != "" {
 		assetsDirFlag = siteDirFlag
 	}
@@ -248,6 +294,30 @@ func splitCommaList(s string) []string {
 		}
 	}
 	return result
+}
+
+// parseSrcsetWidths parses -srcset-widths into a strictly ascending slice of
+// positive pixel widths. Ascending is enforced (rather than sorted
+// silently) because a descending or repeated entry is almost certainly a
+// typo, and candidateWidths (srcset.go) relies on ascending order to append
+// the source image's own width as the final, uncapped rung without a
+// separate dedup pass.
+func parseSrcsetWidths(s string) ([]int, error) {
+	var widths []int
+	for _, part := range splitCommaList(s) {
+		w, err := strconv.Atoi(part)
+		if err != nil {
+			return nil, fmt.Errorf("-srcset-widths: %q is not an integer", part)
+		}
+		if w <= 0 {
+			return nil, fmt.Errorf("-srcset-widths: %d is not a positive pixel width", w)
+		}
+		if len(widths) > 0 && w <= widths[len(widths)-1] {
+			return nil, fmt.Errorf("-srcset-widths: widths must be strictly ascending (%d after %d)", w, widths[len(widths)-1])
+		}
+		widths = append(widths, w)
+	}
+	return widths, nil
 }
 
 func resolveBuildPaths(opts buildOptions) (assetsDir string, templatesDir string, err error) {

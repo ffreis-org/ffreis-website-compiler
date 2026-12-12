@@ -196,6 +196,13 @@ func inlineSmallLocalRasterImages(doc, assetsDir string, threshold int) (string,
 		if strings.ToLower(path.Ext(strings.SplitN(src, "?", 2)[0])) == ".svg" {
 			return tag, nil // SVGs handled separately by inlineLocalSVGs
 		}
+		if getTagAttr(tag, "srcset") != "" {
+			// generateResponsiveSrcset (srcset.go) already decided this image is
+			// worth serving as multiple cacheable external candidates; inlining
+			// src as a data URI on top would just add dead bytes to the page,
+			// since a browser that honours srcset never falls back to src.
+			return tag, nil
+		}
 		data, _, err := readAsset(assetsDir, src)
 		if err != nil || len(data) >= threshold {
 			return tag, nil // not found or too large: leave for fingerprinting

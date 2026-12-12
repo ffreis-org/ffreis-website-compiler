@@ -220,6 +220,18 @@ func transformPage(html string, opts buildOptions, assetsDir, pageName string, f
 	}
 	html = lqipHTML
 
+	// Responsive srcset (opt-in, -generate-srcset): resized lossy WebP
+	// candidates for local raster images wide enough to benefit. No-op when
+	// opts.srcsetGen is nil (the flag was never set) — see srcset.go. Runs
+	// after LQIP so an LQIP-processed image (src already a data URI) is
+	// correctly skipped, same as raster inlining below; and before raster
+	// inlining, which itself skips any tag this step already gave a srcset.
+	srcsetHTML, err := generateResponsiveSrcset(html, opts.srcsetGen, assetsDir, opts.basePath)
+	if err != nil {
+		return "", nil, fmt.Errorf("generating responsive srcset: %w", err)
+	}
+	html = srcsetHTML
+
 	// Inline small raster images as base64 data URIs. Runs after LQIP so that
 	// LQIP-processed images (whose src is already a data URI) are correctly skipped.
 	if opts.rasterInlineThreshold > 0 {

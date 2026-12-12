@@ -18,7 +18,12 @@ RUN CGO_ENABLED=0 \
 
 FROM ${RUNTIME_IMAGE}
 
-RUN apt-get update   && apt-get install -y --no-install-recommends ca-certificates   && rm -rf /var/lib/apt/lists/*
+# webp provides the cwebp CLI, required only when a build passes
+# -generate-srcset (default off — see internal/buildcmd/srcset.go and
+# .claude/reference/automatic-page-transforms.md). No pure-Go encoder
+# produces lossy WebP, so this is the one external-binary dependency this
+# image carries; every other build path never invokes it.
+RUN apt-get update   && apt-get install -y --no-install-recommends ca-certificates webp   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace
 

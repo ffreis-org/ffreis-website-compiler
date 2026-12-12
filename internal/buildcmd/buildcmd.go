@@ -222,6 +222,18 @@ func prepareBuild(args []string, logger *slog.Logger) (opts buildOptions, assets
 		return
 	}
 
+	// Resolved and validated here (fails the build fast, before any page is
+	// rendered) rather than lazily on first use inside transformPage — the
+	// same "fail fast on a missing external tool" shape as
+	// maybeRunSanityDirChecks resolving python3/ruby via exec.LookPath.
+	opts.srcsetGen = newSrcsetGenerator(opts)
+	if opts.srcsetGen != nil {
+		if checkErr := opts.srcsetGen.checkAvailable(); checkErr != nil {
+			err = checkErr
+			return
+		}
+	}
+
 	assetsDir, templatesDir, err = resolveBuildPaths(opts)
 	if err != nil {
 		return
