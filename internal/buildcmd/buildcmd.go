@@ -261,6 +261,11 @@ func loadOptionalContent(opts buildOptions, siteData map[string]any) (*optionalC
 	// Templates + filterInternalPages + the sitemap read these via sectionEnabled.
 	injectSectionFlags(siteData, opts.disabledSections)
 
+	// Same post-validation window, same reason: -recaptcha-site-key replaces the
+	// merged recaptcha_site_key scalar, which the strict layer merge would reject
+	// if it were expressed as an extra site-data layer instead.
+	injectRecaptchaSiteKey(siteData, opts.recaptchaSiteKey)
+
 	// A disabled section (sections.<name>: false) loads no content, so no
 	// listing/detail pages, RSS, or home carousel are produced for it. Combined
 	// with filterInternalPages dropping its base page, the section is fully absent.
@@ -781,6 +786,24 @@ func injectSectionFlags(siteData map[string]any, disabled []string) {
 		sections[name] = false
 	}
 	siteData["sections"] = sections
+}
+
+// injectRecaptchaSiteKey overwrites siteData["recaptcha_site_key"] with key so a
+// deployment can supply its own reCAPTCHA site key — Google's always-passing test
+// key on dev, say — instead of the one its data repo carries. An empty key is a
+// no-op, leaving the site-data value in place.
+//
+// Like injectSectionFlags this runs after contract validation, and that is what
+// makes the override possible at all: the site-data layer merge is strict (see
+// mergeIntoStrict in internal/sitegen/site_data_layers.go), so the same scalar
+// defined by two layers is a hard build error and an override cannot be another
+// layer file. Writing it post-validation also means the key needs no contract
+// entry of its own when the site data declares none.
+func injectRecaptchaSiteKey(siteData map[string]any, key string) {
+	if key == "" {
+		return
+	}
+	siteData["recaptcha_site_key"] = key
 }
 
 // pruneDisabledSectionData removes references to disabled sections from the site
