@@ -168,6 +168,9 @@ var commands = []string{
 //     that page only, including symlink-aliased files shared between pages
 //   - per-page-css-pruning: -prune-unused-css-per-page, -css-safelist
 //   - projects-pagination: -projects-file
+//   - recaptcha-site-key-override: -recaptcha-site-key (replaces the
+//     recaptcha_site_key site-data scalar per environment, injected after
+//     contract validation)
 //   - robots-safety-guard: -allow-blanket-robots-disallow /
 //     checkRobotsTxtSafety's blanket-Disallow guard
 //   - sanity-checks: -sanity, the validate-sanity command
@@ -214,6 +217,7 @@ var capabilities = []string{
 	"per-page-css",
 	"per-page-css-pruning",
 	"projects-pagination",
+	"recaptcha-site-key-override",
 	"robots-safety-guard",
 	"sanity-checks",
 	"script-defer",
