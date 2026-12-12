@@ -13,18 +13,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # KNOWN GAP (adopt-seo-core-engine): same as e2e.yml -- `go run
-  # ./cmd/build-static` now needs the private ffreis-seo-core module, and
-  # general-run-commands.yml has no goprivate hook. See e2e.yml's comment.
+  # Same as e2e.yml -- `go run ./cmd/build-static` needs the private
+  # ffreis-seo-core module, and general-run-commands.yml now carries a
+  # goprivate/GIT_AUTH_TOKEN input (devops/ffreis-workflows-general #186).
+  # See e2e.yml's comment for the pin-bump note once #186 merges.
   examples:
     permissions:
       contents: read
-    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-run-commands.yml@5dfbb4986ceb88f6518fa719da3a255294cf03cf
+    uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-run-commands.yml@c2a9749537587093d0bf8b1e938edfaeaf097588
     with:
       working-directory: "."
       setup-go: true
       go-version: "1.25.8"
       timeout-minutes: 15
+      goprivate: "github.com/ffreis-org/*"
       commands: |-
         set -euo pipefail
         go run ./cmd/build-static -website-root ./examples/hello-world -out /tmp/example-default
@@ -33,3 +35,5 @@ jobs:
           -templates-dir ./examples/hello-world/src/templates \
           -assets-dir ./examples/hello-world/src/assets \
           -out /tmp/example-explicit
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
