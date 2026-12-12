@@ -179,6 +179,42 @@ func writeManifestFiles(srcRoot, dstRoot, basePath string, toCopy map[string]str
 		if err := os.WriteFile(dst, rewritten, 0o644); err != nil { //nolint:gosec
 			return fmt.Errorf(errFmtWriting, dst, err)
 		}
+
+		// A page's own <link rel="manifest" href="..."> is fingerprinted earlier,
+		// during HTML rendering (fingerprintLocalAssets' manifestTagRE step),
+		// which treats the manifest like any other opaque asset: it hashes
+		// file's PRE-rewrite bytes and registers that hash in toCopy. It has to
+		// run that early — basePath/siteData aren't known until then — which
+		// means it always hashes the manifest before icons[].src has even been
+		// touched. If toCopy still holds that stale entry, the caller's
+		// writeHashedAssets pass would overwrite the hashed path with the
+		// UNREWRITTEN bytes read straight back off disk, undoing the fix above
+		// for the one file real pages actually link to and leaving only the
+		// unreferenced bare-name copy correct. This shipped exactly that way in
+		// ffreis-vanessa-sogari-infra's site.webmanifest: a correct
+		// "/favicon.svg" → "/favicon.<hash>.svg" rewrite that never reached the
+		// manifest a single page on the live site pointed at.
+		//
+		// Fix: claim the entry here instead — delete it (so writeHashedAssets
+		// skips it) and write the REWRITTEN bytes under that same hashed name
+		// ourselves. The written file is content-addressed by its pre-rewrite
+		// bytes rather than its own, which is a minor address/content mismatch
+		// against this build's own addressing convention, but correctness of
+		// what's served matters more than that invariant for a file nothing
+		// else looks up by hash.
+		for hashedRel, origRel := range toCopy {
+			if origRel != file {
+				continue
+			}
+			delete(toCopy, hashedRel)
+			hashedDst := filepath.Join(dstRoot, filepath.FromSlash(hashedRel))
+			if err := os.MkdirAll(filepath.Dir(hashedDst), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(hashedDst, rewritten, 0o644); err != nil { //nolint:gosec
+				return fmt.Errorf(errFmtWriting, hashedDst, err)
+			}
+		}
 	}
 	return nil
 }
