@@ -29,7 +29,18 @@ GOVULNCHECK ?= govulncheck
 # went 63.0% -> 69.3%; floor set a couple points under that measured total,
 # not above it — keep this pattern: never move COVERAGE_MIN past what
 # `make test`'s own coverage run actually achieves.
-COVERAGE_MIN ?= 68
+# Ratcheted 68 -> 78 after backfilling internal/cli (0%->Dispatch fully
+# routed), internal/cmdutil, internal/bundlecmd, internal/exportsitedatacmd,
+# internal/sitegen's sanity helpers and internal/paritycmd's Run surface
+# (0% -> covered), plus servecmd's handler stack and env-tuning paths.
+# Measured whole-module total went 69.3% -> 80.4%.
+#
+# 78, not the 80 the originating branch proposed: 80 against a measured 80.4
+# is 0.4 points of headroom, which is not "a couple points under" and makes
+# the next ordinary refactor fail the gate on noise rather than on a real
+# coverage loss. The floor exists to catch regressions, not to pin the
+# current number.
+COVERAGE_MIN ?= 78
 INTEGRATION_COVERAGE_MIN ?= 75
 
 LEFTHOOK_VERSION ?= 1.7.10
