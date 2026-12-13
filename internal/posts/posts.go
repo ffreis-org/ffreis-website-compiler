@@ -24,6 +24,14 @@ type PostMeta struct {
 	CanonicalURL       string
 	MediumPublished    bool
 	AvailableLanguages []string // nil = available in all site languages
+
+	// Draft keeps an unfinished post out of every build that does not pass
+	// -include-drafts. Unlike the other frontmatter booleans, a non-boolean
+	// value here is a hard parse error rather than being ignored: the
+	// `v, ok := fm[k].(bool)` idiom used above silently leaves the field
+	// false, and for this one field false means PUBLISH. `draft: "true"` is
+	// a plausible thing to type and must not quietly ship the post.
+	Draft bool
 }
 
 // Post holds the parsed content of a single blog post.
@@ -123,6 +131,14 @@ func parsePostMeta(fm map[string]any, slug, postDir string) (PostMeta, error) {
 	if v, ok := fm["medium_published"].(bool); ok {
 		m.MediumPublished = v
 	}
+	if raw, present := fm["draft"]; present {
+		v, ok := raw.(bool)
+		if !ok {
+			return PostMeta{}, fmt.Errorf("frontmatter 'draft' must be a boolean, got %T (%v) -- "+
+				"a non-boolean here would be ignored and the post would publish", raw, raw)
+		}
+		m.Draft = v
+	}
 
 	// Validate slug matches directory name
 	if slugField, ok := fm["slug"].(string); ok && slugField != "" && slugField != slug {
@@ -209,4 +225,17 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	return os.WriteFile(dst, data, 0o644) //nolint:gosec
+}
+
+// WithoutDrafts returns the posts not marked draft. The build applies this at
+// load time unless -include-drafts is set, so a draft never reaches any
+// downstream surface -- listing pages, RSS, the sitemap or site data.
+func WithoutDrafts(list []Post) []Post {
+	out := make([]Post, 0, len(list))
+	for _, p := range list {
+		if !p.Meta.Draft {
+			out = append(out, p)
+		}
+	}
+	return out
 }

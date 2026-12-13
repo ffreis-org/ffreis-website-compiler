@@ -65,6 +65,10 @@ type buildOptions struct {
 	// compiler-rendered template and has no other way to reach the output.
 	passthroughFiles      []string
 	rasterInlineThreshold int
+	// includeDrafts publishes entries marked `draft: true`. Off by default --
+	// the whole point of the flag is that the safe state needs no argument,
+	// so a forgotten flag withholds a draft rather than publishing one.
+	includeDrafts bool
 	// generateSrcset, when true, generates resized lossy WebP variants
 	// (srcsetWidths, plus the source image's own width as an uncapped top
 	// rung) for local raster <img> tags wide enough to benefit, and injects
@@ -179,6 +183,7 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	var cssSafelistFlag string
 	fs.StringVar(&cssSafelistFlag, "css-safelist", "", "path to a YAML file listing selector substrings (class/attribute patterns a client script toggles after load, e.g. .active, [hidden]) that -prune-unused-css-per-page always keeps regardless of static HTML presence; defaults to <website-root>/src/data/css-safelist.yaml if present")
 	fs.IntVar(&opts.rasterInlineThreshold, "raster-inline-threshold", 0, "inline local raster <img> files smaller than this many bytes as base64 data URIs; 0 to disable; skips LQIP-processed images and SVGs")
+	fs.BoolVar(&opts.includeDrafts, "include-drafts", false, "publish posts, projects and courses marked `draft: true` in their own data; off by default, so a draft stays unpublished without anyone remembering a flag. Drafts are filtered at load time, so a withheld entry reaches no surface at all -- no detail page, listing entry, home carousel slot, RSS item, sitemap URL, or copied image tree")
 	fs.BoolVar(&opts.generateSrcset, "generate-srcset", false, "generate resized lossy WebP srcset candidates for local raster <img> tags wide enough to benefit (see -srcset-widths), and inject srcset/sizes attributes; each candidate gets the same content-hash fingerprint+copy treatment as every other local asset. REQUIRES the cwebp CLI (system package \"webp\") on PATH -- see -cwebp-bin; the build fails fast with an actionable error if it is missing. Off by default: existing build output is unchanged until this is set")
 	var srcsetWidthsFlag string
 	fs.StringVar(&srcsetWidthsFlag, "srcset-widths", "480,960", "comma-separated ascending pixel widths for -generate-srcset candidates, narrowest first; the source image's own intrinsic width is always added as an uncapped top rung, and a configured width >= that intrinsic width is dropped (never upscaled). Only used when -generate-srcset is set")
