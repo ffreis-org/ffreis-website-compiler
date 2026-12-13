@@ -57,3 +57,6 @@ scripts/bootstrap_lefthook.sh
 
 # Local build/tool artifacts
 .bin/
+
+# modelctl run artifacts (raw worker replies); regenerable, never committed
+.modelctl/
