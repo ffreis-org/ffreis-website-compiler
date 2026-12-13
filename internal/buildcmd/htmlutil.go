@@ -165,6 +165,20 @@ func htmlEscape(v string) string {
 	return v
 }
 
+// escapeAttrQuotes neutralises the double quote in a value that was READ BACK
+// OUT of existing HTML, so it can be re-emitted inside a double-quoted
+// attribute without breaking out of it.
+//
+// Deliberately not htmlEscape. getTagAttr returns the attribute's source text
+// with its entities still encoded -- `alt='Brand &amp; Co'` comes back as
+// `Brand &amp; Co`, not `Brand & Co` -- so running htmlEscape over it produces
+// `Brand &amp;amp; Co` and the page renders the entity instead of the
+// ampersand. Use htmlEscape for values that were never HTML (a flag, a URL out
+// of a CSS @import); use this for values that already were.
+func escapeAttrQuotes(v string) string {
+	return strings.ReplaceAll(v, `"`, "&quot;")
+}
+
 func encodeBase64(b []byte) string {
 	return base64.StdEncoding.EncodeToString(b)
 }

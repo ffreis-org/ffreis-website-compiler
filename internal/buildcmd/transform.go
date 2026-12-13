@@ -53,7 +53,7 @@ func injectTracker(html string, opts buildOptions) string {
 		`<script src="%s/tracker-sdk/v%s/tracker.min.js" defer></script>`+
 			"\n    "+
 			`<script>window.addEventListener('DOMContentLoaded',function(){if(window.Tracker)window.Tracker.init({siteId:%s,endpoint:%s});});</script>`,
-		cdnBase, opts.trackerSDKVersion, siteID, endpoint,
+		htmlEscape(cdnBase), htmlEscape(opts.trackerSDKVersion), siteID, endpoint,
 	)
 	return strings.Replace(html, "</head>", inject+headEndTag, 1)
 }
@@ -719,23 +719,23 @@ func svgFromImgTag(imgTag string, svgData []byte) string {
 
 	if imgClass != "" {
 		if existing := getTagAttr(root, "class"); existing != "" {
-			root = strings.Replace(root, `class="`+existing+`"`, `class="`+imgClass+` `+existing+`"`, 1)
+			root = strings.Replace(root, `class="`+existing+`"`, `class="`+escapeAttrQuotes(imgClass)+` `+existing+`"`, 1)
 		} else {
-			extra += ` class="` + imgClass + `"`
+			extra += ` class="` + escapeAttrQuotes(imgClass) + `"`
 		}
 	}
 	if imgAlt != "" {
 		// imgAlt is the raw attribute value extracted from HTML — already entity-encoded
 		// by the template engine. Only escape " to avoid breaking the aria-label delimiter.
-		extra += ` aria-label="` + strings.ReplaceAll(imgAlt, `"`, "&quot;") + `" role="img"`
+		extra += ` aria-label="` + escapeAttrQuotes(imgAlt) + `" role="img"`
 	} else if getTagAttr(root, "aria-hidden") == "" {
 		extra += ` aria-hidden="true"`
 	}
 	if imgWidth != "" && getTagAttr(root, "width") == "" {
-		extra += ` width="` + imgWidth + `"`
+		extra += ` width="` + escapeAttrQuotes(imgWidth) + `"`
 	}
 	if imgHeight != "" && getTagAttr(root, "height") == "" {
-		extra += ` height="` + imgHeight + `"`
+		extra += ` height="` + escapeAttrQuotes(imgHeight) + `"`
 	}
 
 	if extra != "" {
@@ -813,17 +813,17 @@ func hoistExternalCSSImports(html string) (string, error) {
 			origin := originOf(ref)
 			if !seenOrigin[origin] {
 				seenOrigin[origin] = true
-				prefix.WriteString(`<link rel="preconnect" href="` + origin + `">` + "\n    ")
+				prefix.WriteString(`<link rel="preconnect" href="` + htmlEscape(origin) + `">` + "\n    ")
 				if origin == googleFontsCSSOrigin && !seenOrigin[googleFontsFileOrigin] {
 					seenOrigin[googleFontsFileOrigin] = true
-					prefix.WriteString(`<link rel="preconnect" href="` + googleFontsFileOrigin + `" crossorigin>` + "\n    ")
+					prefix.WriteString(`<link rel="preconnect" href="` + googleFontsFileOrigin + `" crossorigin>` + "\n    ") //nolint:lll // a package constant, not input
 				}
 			}
 			mediaAttr := ""
 			if media != "" {
 				mediaAttr = ` media="` + htmlEscape(media) + `"`
 			}
-			prefix.WriteString(`<link rel="stylesheet" href="` + ref + `"` + mediaAttr + `>` + "\n    ")
+			prefix.WriteString(`<link rel="stylesheet" href="` + htmlEscape(ref) + `"` + mediaAttr + `>` + "\n    ")
 			return ""
 		})
 
