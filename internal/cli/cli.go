@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 
 	"ffreis-website-compiler/internal/buildcmd"
@@ -18,54 +19,64 @@ import (
 	"ffreis-website-compiler/internal/versioncmd"
 )
 
+// Run is the process entry point: the only place in this package that reads
+// os.Args or calls os.Exit, so everything below it is testable.
 func Run(programName string) {
-	logger := logx.New(programName)
+	os.Exit(Dispatch(programName, os.Args[1:], logx.New(programName)))
+}
 
-	if len(os.Args) < 2 {
+// Dispatch routes args to a command and returns the process exit code. Split
+// out of Run so the command table -- the compiler's entire public surface --
+// can be exercised without terminating the test binary. A command that
+// silently stops being routed, through a renamed case or a dropped alias, is
+// invisible until someone's script breaks.
+func Dispatch(programName string, args []string, logger *slog.Logger) int {
+	if len(args) < 1 {
 		printUsage(programName)
-		os.Exit(1)
+		return 1
 	}
 
-	cmd := os.Args[1]
-	args := os.Args[2:]
+	cmd := args[0]
+	cmdArgs := args[1:]
 
 	var err error
 	switch cmd {
 	case "build", "compile":
-		err = buildcmd.Run(args, logger)
+		err = buildcmd.Run(cmdArgs, logger)
 	case "serve", "web":
-		err = servecmd.Run(args, logger)
+		err = servecmd.Run(cmdArgs, logger)
 	case "validate-site-data":
-		err = validatedatacmd.Run(args, logger)
+		err = validatedatacmd.Run(cmdArgs, logger)
 	case "validate-assets":
-		err = validateassetscmd.Run(args, logger)
+		err = validateassetscmd.Run(cmdArgs, logger)
 	case "validate-css":
-		err = validatecsscmd.Run(args, logger)
+		err = validatecsscmd.Run(cmdArgs, logger)
 	case "validate-conventions":
-		err = validateconventionscmd.Run(args, logger)
+		err = validateconventionscmd.Run(cmdArgs, logger)
 	case "export-site-data":
-		err = exportsitedatacmd.Run(args, logger)
+		err = exportsitedatacmd.Run(cmdArgs, logger)
 	case "validate-sanity":
-		err = validatesanitycmd.Run(args, logger)
+		err = validatesanitycmd.Run(cmdArgs, logger)
 	case "check-lang-parity":
-		err = paritycmd.Run(args, logger)
+		err = paritycmd.Run(cmdArgs, logger)
 	case "test-output":
-		err = outputtestcmd.Run(args, logger)
+		err = outputtestcmd.Run(cmdArgs, logger)
 	case "version":
-		err = versioncmd.Run(args, logger)
+		err = versioncmd.Run(cmdArgs, logger)
 	case "help", "-h", "--help":
 		printUsage(programName)
-		return
+		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", cmd)
 		printUsage(programName)
-		os.Exit(1)
+		return 1
 	}
 
 	if err != nil {
 		logger.Error("command failed", "command", cmd, "error", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func printUsage(programName string) {
