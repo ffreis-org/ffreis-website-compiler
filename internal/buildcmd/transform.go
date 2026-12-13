@@ -511,7 +511,14 @@ func injectLCPImagePreload(html string) string {
 	if c := metaCharsetTagRE.FindStringIndex(html); c != nil && c[0] >= at && c[1] < len(html) {
 		at = c[1]
 	}
-	tag := `<link rel="preload" as="image" href="` + href + `" fetchpriority="high">`
+	// htmlEscape even though href cannot currently contain a quote:
+	// lcpImagePreloadHref only ever returns getTagAttr output, and that
+	// regex captures ([^"']+), excluding both quote characters. CodeQL
+	// flags the raw concatenation as critical regardless, and it is right
+	// to: the safety lives in a regex two files away, so any future change
+	// to how the src is extracted would silently turn this into attribute
+	// injection. Escaping is a no-op for every value reachable today.
+	tag := `<link rel="preload" as="image" href="` + htmlEscape(href) + `" fetchpriority="high">`
 	return html[:at] + "\n    " + tag + html[at:]
 }
 
