@@ -450,6 +450,121 @@ func TestRun_PassesSiteDataToTemplates(t *testing.T) {
 	}
 }
 
+// langLinksSiteYAML configures a two-language switcher via ui.nav.lang_links
+// plus the matching hreflang data, in the shape injectLangSwitcherHrefs,
+// injectHreflangAlternates and validateLangSwitcherCoverage all read from
+// site data — the same real convention ffreis-website's and
+// vanessa-sogari-website's nav.gohtml use.
+const langLinksSiteYAML = `
+base_url: https://example.com/
+html_lang: en
+language_default: en
+language_variants:
+  - hreflang: en
+    path: /en
+  - hreflang: pt
+    path: /pt
+ui:
+  nav:
+    lang_links:
+      - lang: pt
+        href: /pt/
+        active: false
+      - lang: en
+        href: /en/
+        active: true
+`
+
+// This reproduces the historical bug at its root: lang_links is genuinely
+// configured in site data (real hrefs, a real slug map elsewhere), but the
+// switcher markup carries neither class="lang-flag" nor an hreflang
+// attribute at all — an aria-current span and a plain anchor instead, so
+// injectLangSwitcherHrefs has nothing it can recognize to rewrite on every
+// single page. The build must fail loudly instead of shipping that.
+func TestRun_FailsWhenLangLinksConfiguredWithNoRecognizableAnchor(t *testing.T) {
+	websiteRoot := newTestWebsiteRoot(t)
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(websiteRoot, "src", "assets", "css", fileMainCSS):           mainCSSContent,
+		filepath.Join(websiteRoot, "src", "data", fileSiteContractYAML):           "",
+		filepath.Join(websiteRoot, "src", "data", fileSiteYAML):                   langLinksSiteYAML,
+		filepath.Join(websiteRoot, "src", "templates", "pages", fileAgendaGoHTML): `{{define "page"}}<main><span aria-current="true">BR</span><a href="/en/">US</a></main>{{end}}`,
+	})
+
+	outDir := t.TempDir()
+	err := Run([]string{flagWebsiteRoot, websiteRoot, flagOut, outDir}, testutil.DiscardLogger())
+	if err == nil {
+		t.Fatal("expected the build to fail: lang_links is configured but no recognizable anchor exists")
+	}
+	if !strings.Contains(err.Error(), "language switcher not wired") {
+		t.Fatalf("expected the lang-switcher coverage error, got %v", err)
+	}
+}
+
+// This is vanessa-sogari-website's REAL anchor shape, unchanged since the
+// site's first import: href first, then a non-empty hreflang attribute, and
+// NO class="lang-flag" anywhere. Before this change, injectLangSwitcherHrefs
+// only recognized class="lang-flag", so this exact markup silently fell
+// back to the PT root on every page. With hreflang now a recognized signal
+// in its own right, the identical template — zero changes — builds cleanly
+// AND the href is actually rewritten to the page's own PT equivalent. This
+// is the single piece of evidence that matters: the real historical bug,
+// fixed with no site-level markup change required.
+func TestRun_RewritesVanessaShapedAnchorByHreflangAloneWithNoTemplateChange(t *testing.T) {
+	websiteRoot := newTestWebsiteRoot(t)
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(websiteRoot, "src", "assets", "css", fileMainCSS): mainCSSContent,
+		filepath.Join(websiteRoot, "src", "data", fileSiteContractYAML): "",
+		filepath.Join(websiteRoot, "src", "data", fileSiteYAML):         langLinksSiteYAML,
+		filepath.Join(websiteRoot, "src", "templates", "pages", fileAgendaGoHTML): `{{define "page"}}<main>` +
+			`<span aria-current="true" lang="en">US</span>` +
+			`<a href="/pt/" hreflang="pt" lang="pt">BR</a></main>{{end}}`,
+	})
+
+	outDir := t.TempDir()
+	if err := Run([]string{flagWebsiteRoot, websiteRoot, flagOut, outDir}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	rendered, err := os.ReadFile(filepath.Join(outDir, fileAgendaHTML))
+	if err != nil {
+		t.Fatalf(readingAgendaFmt, err)
+	}
+	if !strings.Contains(string(rendered), `href="/pt/agenda/" hreflang="pt" lang="pt"`) {
+		t.Fatalf("expected the hreflang-only anchor rewritten to the per-page PT URL, got %s", string(rendered))
+	}
+}
+
+// The three already-working sites' own shape — class="lang-flag" plus
+// hreflang on the same anchor — continues to build and rewrite exactly as
+// before: this change is additive, not a replacement of the existing signal.
+func TestRun_PassesWhenLangLinksConfiguredWithLangFlagClass(t *testing.T) {
+	websiteRoot := newTestWebsiteRoot(t)
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(websiteRoot, "src", "assets", "css", fileMainCSS): mainCSSContent,
+		filepath.Join(websiteRoot, "src", "data", fileSiteContractYAML): "",
+		filepath.Join(websiteRoot, "src", "data", fileSiteYAML):         langLinksSiteYAML,
+		filepath.Join(websiteRoot, "src", "templates", "pages", fileAgendaGoHTML): `{{define "page"}}<main>` +
+			`<span class="lang-flag lang-flag-active">BR</span>` +
+			`<a class="lang-flag" href="/pt/">US</a></main>{{end}}`,
+	})
+
+	outDir := t.TempDir()
+	if err := Run([]string{flagWebsiteRoot, websiteRoot, flagOut, outDir}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	rendered, err := os.ReadFile(filepath.Join(outDir, fileAgendaHTML))
+	if err != nil {
+		t.Fatalf(readingAgendaFmt, err)
+	}
+	// injectLangSwitcherHrefs rewrote the PT anchor to this page's own slug
+	// (falling back to the page name, "agenda", since this fixture has no
+	// slug_map entry) rather than leaving it at the bare PT root.
+	if !strings.Contains(string(rendered), `class="lang-flag" href="/pt/agenda/"`) {
+		t.Fatalf("expected the PT href rewritten to the per-page URL, got %s", string(rendered))
+	}
+}
+
 func TestRun_RequiredFailsForMissingSiteData(t *testing.T) {
 	websiteRoot := newTestWebsiteRoot(t)
 	testutil.WriteFiles(t, map[string]string{
