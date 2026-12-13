@@ -12,8 +12,8 @@ import (
 
 // injectProjectsHomeCarousel puts the first n projects into siteData["projects"]
 // so the home-page carousel template can range over them.
-func injectProjectsHomeCarousel(siteData map[string]any, list []projects.Project, n int) {
-	all := projects.ToSiteDataList(list)
+func injectProjectsHomeCarousel(siteData map[string]any, list []projects.Project, n int, basePath string) {
+	all := projects.ToSiteDataList(list, basePath)
 	if n > 0 && n < len(all) {
 		all = all[:n]
 	}
@@ -54,7 +54,7 @@ func writeProjectPages(
 		logger:      logger,
 		opts:        opts,
 		tmpl:        projectTpl,
-		items:       projects.ToSiteDataList(list),
+		items:       projects.ToSiteDataList(list, opts.basePath),
 		sectionName: "projects",
 		siteData:    siteData,
 		assetsDir:   assetsDir,

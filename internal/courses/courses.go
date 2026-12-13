@@ -37,6 +37,24 @@ type Course struct {
 	LongDescription string   `yaml:"long_description"`
 	WhatYouLearn    []string `yaml:"what_you_learn"`
 	Curriculum      []Module `yaml:"curriculum"`
+
+	// Draft keeps an unfinished course out of every build that does not pass
+	// -include-drafts, so work in progress can live on the content branch
+	// without relying on branch discipline to stay unpublished.
+	Draft bool `yaml:"draft"`
+}
+
+// WithoutDrafts returns the courses not marked draft. The build applies this
+// at load time unless -include-drafts is set, so a draft never reaches any
+// downstream surface -- listing pages, RSS, the sitemap or site data.
+func WithoutDrafts(list []Course) []Course {
+	out := make([]Course, 0, len(list))
+	for _, c := range list {
+		if !c.Draft {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 var (

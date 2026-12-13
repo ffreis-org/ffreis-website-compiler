@@ -87,6 +87,12 @@ var (
 	// baseHrefTagRE extracts the href value from a <base href="..."> tag.
 	baseHrefTagRE = regexp.MustCompile(`(?is)<base\s+[^>]*href=["']([^"']+)["'][^>]*>`)
 
+	// metaCharsetTagRE matches the document's encoding declaration in either
+	// spelling the HTML spec allows: <meta charset="utf-8"> and the legacy
+	// <meta http-equiv="Content-Type" content="text/html; charset=utf-8">.
+	// Used to keep head injections from preceding it.
+	metaCharsetTagRE = regexp.MustCompile(`(?is)<meta\s+[^>]*charset[^>]*>`)
+
 	// Regexes for validateRenderedPageStructure.
 	titleTagRE        = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	h1TagRE           = regexp.MustCompile(`(?is)<h1[^>]*>(.*?)</h1>`)
@@ -164,6 +170,12 @@ func Run(args []string, logger *slog.Logger) error {
 
 	pages = filterInternalPages(pages, siteDataResult.Data)
 
+	// Opt-in fragment output: pages marked pages.<name>.fragment: true are not
+	// written as standalone documents — they are collected into one
+	// <template>-per-page bundle after the link check below. A site that marks
+	// no page returns pages unchanged, so nothing downstream sees a difference.
+	pages, fragmentPages := splitFragmentPages(pages, siteDataResult.Data)
+
 	if err := writePages(logger, opts, pages, assetsDir, siteDataResult.Data, renderedPages, mirrorer); err != nil {
 		return err
 	}
@@ -196,6 +208,20 @@ func Run(args []string, logger *slog.Logger) error {
 	}
 	logger.Info("internal link check passed", "out_dir", opts.outDir)
 
+	// Written after the link check on purpose: a fragment's links are
+	// client-side routes (e.g. href="#/orders") resolved by the consuming app
+	// at view time, not static pages this build emits, so a static link checker
+	// cannot validate them.
+	if err := maybeWriteFragmentBundle(logger, fragmentBuildInput{
+		opts:         opts,
+		assetsDir:    assetsDir,
+		siteData:     siteDataResult.Data,
+		pages:        fragmentPages,
+		regularPages: pages,
+	}); err != nil {
+		return err
+	}
+
 	if err := maybeGenerateSitemap(logger, opts, templatesDir, pages, extraSitemapURLs, siteDataResult.Data); err != nil {
 		return err
 	}
@@ -220,6 +246,18 @@ func prepareBuild(args []string, logger *slog.Logger) (opts buildOptions, assets
 	opts, err = parseBuildOptions(args)
 	if err != nil {
 		return
+	}
+
+	// Resolved and validated here (fails the build fast, before any page is
+	// rendered) rather than lazily on first use inside transformPage — the
+	// same "fail fast on a missing external tool" shape as
+	// maybeRunSanityDirChecks resolving python3/ruby via exec.LookPath.
+	opts.srcsetGen = newSrcsetGenerator(opts)
+	if opts.srcsetGen != nil {
+		if checkErr := opts.srcsetGen.checkAvailable(); checkErr != nil {
+			err = checkErr
+			return
+		}
 	}
 
 	assetsDir, templatesDir, err = resolveBuildPaths(opts)
@@ -274,6 +312,12 @@ func loadOptionalContent(opts buildOptions, siteData map[string]any) (*optionalC
 		if err != nil {
 			return nil, fmt.Errorf("loading blog posts: %w", err)
 		}
+		// Filter BEFORE copying media and before any injection: a draft must
+		// leave no trace on any surface, and its images are a surface -- a
+		// copied image tree is fetchable and indexable on its own.
+		if !opts.includeDrafts {
+			loaded = posts.WithoutDrafts(loaded)
+		}
 		if err := posts.CopyPostMedia(loaded, opts.outDir); err != nil {
 			return nil, fmt.Errorf("copying post media: %w", err)
 		}
@@ -286,14 +330,20 @@ func loadOptionalContent(opts buildOptions, siteData map[string]any) (*optionalC
 		if err != nil {
 			return nil, fmt.Errorf("loading projects: %w", err)
 		}
+		if !opts.includeDrafts {
+			loaded = projects.WithoutDrafts(loaded)
+		}
 		content.projects = loaded
-		injectProjectsHomeCarousel(siteData, loaded, opts.itemsPerPage)
+		injectProjectsHomeCarousel(siteData, loaded, opts.itemsPerPage, opts.basePath)
 	}
 
 	if opts.coursesFile != "" && sectionEnabled(siteData, "courses") {
 		loaded, err := courses.LoadCoursesFile(opts.coursesFile)
 		if err != nil {
 			return nil, fmt.Errorf("loading courses: %w", err)
+		}
+		if !opts.includeDrafts {
+			loaded = courses.WithoutDrafts(loaded)
 		}
 		content.courses = loaded
 		injectCoursesHomeCarousel(siteData, loaded, opts.itemsPerPage)
@@ -937,15 +987,24 @@ func generateSitemapFromPages(baseURL, templatesDir string, pages []sitegen.Page
 // and returns the set of asset paths (without leading "/") that appear on more than one page.
 // These scripts benefit from being cached externally rather than inlined into every HTML file.
 func collectSharedScripts(renderedPages map[string]string) map[string]bool {
+	// Count PAGES, not references. A script tagged twice on one page is still
+	// used by one page, and inlining it there is correct -- counting
+	// references would mark it shared and push it out to a separately-fetched
+	// cached file for no benefit.
 	usageCount := make(map[string]int, 16)
 	for _, html := range renderedPages {
-		matches := scriptTagRE.FindAllStringSubmatch(html, -1)
-		for _, m := range matches {
+		seenOnPage := make(map[string]bool, 8)
+		for _, m := range scriptTagRE.FindAllStringSubmatch(html, -1) {
 			src := m[1]
 			if isExternalRef(src) {
 				continue
 			}
-			usageCount[strings.TrimPrefix(src, "/")]++
+			path := strings.TrimPrefix(src, "/")
+			if seenOnPage[path] {
+				continue
+			}
+			seenOnPage[path] = true
+			usageCount[path]++
 		}
 	}
 	shared := make(map[string]bool, len(usageCount))
