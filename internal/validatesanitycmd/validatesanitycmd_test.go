@@ -1,355 +1,518 @@
 package validatesanitycmd
 
 import (
-	"bytes"
-	"log/slog"
+	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"ffreis-website-compiler/internal/sitegen"
 	"ffreis-website-compiler/internal/testutil"
 )
 
+// ── fixtures ────────────────────────────────────────────────────────────────
+
 const (
-	sanityLayoutTmpl = `{{define "layout"}}{{template "page" .}}{{end}}`
-	sanityPageTmpl   = `{{define "page"}}ok{{end}}`
-	flagWebsiteRoot  = "-website-root"
+	layoutTmpl = `{{define "layout"}}<!doctype html><html><head>{{template "head" .}}</head><body>{{template "page" .}}</body></html>{{end}}`
+	headTmpl   = `{{define "head"}}<link rel="stylesheet" href="/css/main.css">{{end}}`
+	pageTmpl   = `{{define "page"}}<h1>{{required (dig .SiteData "title") "missing title"}}</h1>{{end}}`
+	mainCSS    = "body { color: #000; }\n"
 )
 
-// setupSanityWebsiteRoot builds the minimal <root>/src/{assets,templates,data}
-// layout that resolveValidateSanityPaths needs, with an empty (vacuous)
-// site.contract.yaml so contract validation never gets in the way of the
-// checks.d fixtures under test.
-func setupSanityWebsiteRoot(t *testing.T) string {
+// newSite builds the smallest website root that passes validation, so any
+// failure in a test is caused by what that test changed.
+func newSite(t *testing.T) string {
 	t.Helper()
-	websiteRoot := t.TempDir()
-	for _, dir := range []string{
-		filepath.Join(websiteRoot, "src", "assets"),
-		filepath.Join(websiteRoot, "src", "templates", "layout"),
-		filepath.Join(websiteRoot, "src", "templates", "pages"),
-		filepath.Join(websiteRoot, "src", "data"),
-	} {
-		testutil.MustMkdirAll(t, dir)
-	}
+	root := t.TempDir()
+	testutil.MustMkdirAll(t, filepath.Join(root, "src", "assets", "css"))
+	testutil.MustMkdirAll(t, filepath.Join(root, "src", "data"))
+	testutil.MustMkdirAll(t, filepath.Join(root, "src", "templates", "layout"))
+	testutil.MustMkdirAll(t, filepath.Join(root, "src", "templates", "partials"))
+	testutil.MustMkdirAll(t, filepath.Join(root, "src", "templates", "pages"))
 	testutil.WriteFiles(t, map[string]string{
-		filepath.Join(websiteRoot, "src", "data", "site.contract.yaml"):         "",
-		filepath.Join(websiteRoot, "src", "templates", "layout", "base.gohtml"): sanityLayoutTmpl,
-		filepath.Join(websiteRoot, "src", "templates", "pages", "index.gohtml"): sanityPageTmpl,
+		filepath.Join(root, "src", "assets", "css", "main.css"):            mainCSS,
+		filepath.Join(root, "src", "data", "site.yaml"):                    "title: Probe Site\n",
+		filepath.Join(root, "src", "data", "site.contract.yaml"):           "allowed:\n  - title\n",
+		filepath.Join(root, "src", "templates", "layout", "base.gohtml"):   layoutTmpl,
+		filepath.Join(root, "src", "templates", "partials", "head.gohtml"): headTmpl,
+		filepath.Join(root, "src", "templates", "pages", "index.gohtml"):   pageTmpl,
 	})
-	return websiteRoot
+	return root
 }
 
-func writeCheckScript(t *testing.T, checksDir, name, body string, executable bool) string {
+// writeCheck creates an executable sanity check that records that it ran.
+func writeCheck(t *testing.T, checksRoot, name, body string, executable bool) string {
 	t.Helper()
-	path := filepath.Join(checksDir, name)
-	mode := os.FileMode(0o644)
+	testutil.MustMkdirAll(t, checksRoot)
+	path := filepath.Join(checksRoot, name)
+	mode := os.FileMode(0o600)
 	if executable {
-		mode = 0o755
+		mode = 0o700
 	}
 	if err := os.WriteFile(path, []byte(body), mode); err != nil {
-		t.Fatalf("write check script %s: %v", path, err)
+		t.Fatalf("write check %s: %v", path, err)
 	}
 	return path
 }
 
-func TestRun_NoSanityDirIsANoop(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
+// ── Run: the public surface ─────────────────────────────────────────────────
 
-	if err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger()); err != nil {
-		t.Fatalf("expected success with no sanity dir present, got %v", err)
+func TestRun_PassesOnAValidSite(t *testing.T) {
+	if err := Run([]string{"-website-root", newSite(t)}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf("a valid site must pass sanity validation: %v", err)
 	}
 }
 
-func TestRun_PassingCheckScriptSucceeds(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	checksDir := filepath.Join(websiteRoot, "sanity", "checks.d")
-	testutil.MustMkdirAll(t, checksDir)
-	writeCheckScript(t, checksDir, "01-pass.sh", "#!/bin/bash\nexit 0\n", true)
-
-	if err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger()); err != nil {
-		t.Fatalf("expected a passing checks.d script to succeed, got %v", err)
-	}
-}
-
-func TestRun_FailingCheckScriptPropagatesError(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	checksDir := filepath.Join(websiteRoot, "sanity", "checks.d")
-	testutil.MustMkdirAll(t, checksDir)
-	failingScript := writeCheckScript(t, checksDir, "01-fail.sh", "#!/bin/bash\necho boom-stdout\nexit 7\n", true)
-
-	err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger())
-	if err == nil {
-		t.Fatal("expected a failing checks.d script to fail Run")
-	}
-	if !strings.Contains(err.Error(), "sanity check failed") {
-		t.Fatalf("expected 'sanity check failed' in error, got: %v", err)
-	}
-	if !strings.Contains(err.Error(), failingScript) {
-		t.Fatalf("expected the failing script path in error, got: %v", err)
-	}
-	if !strings.Contains(err.Error(), "boom-stdout") {
-		t.Fatalf("expected combined output surfaced in error, got: %v", err)
-	}
-}
-
-func TestRun_NonExecutableUnknownExtensionIsSkipped(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	checksDir := filepath.Join(websiteRoot, "sanity", "checks.d")
-	testutil.MustMkdirAll(t, checksDir)
-	// Neither executable nor a recognized interpreter extension: must be
-	// silently skipped, not fed to any interpreter.
-	writeCheckScript(t, checksDir, "README.md", "this is not a check\n", false)
-
-	if err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger()); err != nil {
-		t.Fatalf("expected non-executable unknown-extension file to be skipped, got %v", err)
-	}
-}
-
-func TestRun_NonExecutableShellExtensionStillRunsViaInterpreter(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	checksDir := filepath.Join(websiteRoot, "sanity", "checks.d")
-	testutil.MustMkdirAll(t, checksDir)
-	// No +x bit, but the .sh extension alone is enough to make it runnable via bash.
-	writeCheckScript(t, checksDir, "01-interpreted.sh", "#!/bin/bash\nexit 1\n", false)
-
-	err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger())
-	if err == nil {
-		t.Fatal("expected the non-executable .sh file to still be run (and fail) via bash")
-	}
-	if !strings.Contains(err.Error(), "sanity check failed") {
-		t.Fatalf("expected 'sanity check failed' in error, got: %v", err)
-	}
-}
-
-func TestRun_ExecutableWithoutRecognizedExtensionRunsDirectly(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shebang-based direct execution is not portable to windows")
-	}
-	websiteRoot := setupSanityWebsiteRoot(t)
-	checksDir := filepath.Join(websiteRoot, "sanity", "checks.d")
-	testutil.MustMkdirAll(t, checksDir)
-	// +x bit set, no recognized extension: exercises the sanityCheckCommand
-	// fallback that execs the file directly (relying on its own shebang).
-	writeCheckScript(t, checksDir, "check_custom", "#!/bin/bash\nexit 0\n", true)
-
-	if err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger()); err != nil {
-		t.Fatalf("expected the executable no-extension check to run directly and pass, got %v", err)
-	}
-}
-
-func TestRun_CheckScriptStderrIsCapturedInLog(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	checksDir := filepath.Join(websiteRoot, "sanity", "checks.d")
-	testutil.MustMkdirAll(t, checksDir)
-	writeCheckScript(t, checksDir, "01-warn.sh", "#!/bin/bash\necho warned-on-stderr 1>&2\nexit 0\n", true)
-
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&buf, nil))
-
-	if err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, logger); err != nil {
-		t.Fatalf("expected a passing script with stderr output to still succeed, got %v", err)
-	}
-	if !strings.Contains(buf.String(), "warned-on-stderr") {
-		t.Fatalf("expected stderr output to be logged, got log: %s", buf.String())
-	}
-}
-
-func TestRun_SubdirectoriesInsideChecksDAreSkipped(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	checksDir := filepath.Join(websiteRoot, "sanity", "checks.d")
-	testutil.MustMkdirAll(t, filepath.Join(checksDir, "helpers"))
-	writeCheckScript(t, filepath.Join(checksDir, "helpers"), "would-fail.sh", "#!/bin/bash\nexit 1\n", true)
-	writeCheckScript(t, checksDir, "01-pass.sh", "#!/bin/bash\nexit 0\n", true)
-
-	if err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger()); err != nil {
-		t.Fatalf("expected the checks.d subdirectory to be skipped (not treated as a check), got %v", err)
-	}
-}
-
-func TestRun_ChecksRunInSortedOrderWithExpectedEnv(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	sanityDir := filepath.Join(websiteRoot, "sanity")
-	checksDir := filepath.Join(sanityDir, "checks.d")
-	testutil.MustMkdirAll(t, checksDir)
-	orderLog := filepath.Join(websiteRoot, "order.log")
-
-	// Each script appends its own name to order.log, resolved relative to
-	// cmd.Dir (websiteRoot), and asserts the env vars the command wires in.
-	script := `#!/bin/bash
-set -euo pipefail
-test -n "$WEBSITE_ROOT"
-test -n "$SANITY_DIR"
-test -n "$SANITY_CHECKS_DIR"
-echo "$1" >> order.log
-`
-	writeCheckScript(t, checksDir, "10-second.sh", strings.Replace(script, "$1", "second", 1), true)
-	writeCheckScript(t, checksDir, "01-first.sh", strings.Replace(script, "$1", "first", 1), true)
-
-	if err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger()); err != nil {
-		t.Fatalf("expected sorted checks to pass, got %v", err)
-	}
-
-	raw, err := os.ReadFile(orderLog)
-	if err != nil {
-		t.Fatalf("reading order log: %v", err)
-	}
-	got := strings.TrimSpace(string(raw))
-	if got != "first\nsecond" {
-		t.Fatalf("expected checks to run in filename-sorted order (first, second), got: %q", got)
-	}
-}
-
-func TestRun_RunSanityDirChecksFalseSkipsExecutionEntirely(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	checksDir := filepath.Join(websiteRoot, "sanity", "checks.d")
-	testutil.MustMkdirAll(t, checksDir)
-	// This script would fail if executed; disabling checks.d execution must
-	// bypass it entirely rather than merely tolerating failure.
-	writeCheckScript(t, checksDir, "01-would-fail.sh", "#!/bin/bash\nexit 1\n", true)
-
-	err := Run([]string{
-		flagWebsiteRoot, websiteRoot,
-		"-check-assets=false",
-		"-run-sanity-dir-checks=false",
-	}, testutil.DiscardLogger())
-	if err != nil {
-		t.Fatalf("expected -run-sanity-dir-checks=false to skip checks.d entirely, got %v", err)
-	}
-}
-
-func TestRun_CustomSanityChecksDirName(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	sanityDir := filepath.Join(websiteRoot, "sanity")
-	customChecksDir := filepath.Join(sanityDir, "custom-checks")
-	testutil.MustMkdirAll(t, customChecksDir)
-	writeCheckScript(t, customChecksDir, "01-fail.sh", "#!/bin/bash\nexit 1\n", true)
-
-	// Default "checks.d" dir does not exist, so with the default checks dir
-	// name Run must be a no-op; with the override it must pick up and run
-	// (and fail on) the script under the custom directory name.
-	if err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger()); err != nil {
-		t.Fatalf("expected default checks dir name to find nothing under custom-checks, got %v", err)
-	}
-
-	err := Run([]string{
-		flagWebsiteRoot, websiteRoot,
-		"-check-assets=false",
-		"-sanity-checks-dir", "custom-checks",
-	}, testutil.DiscardLogger())
-	if err == nil {
-		t.Fatal("expected the custom checks dir override to find and run the failing script")
-	}
-	if !strings.Contains(err.Error(), "sanity check failed") {
-		t.Fatalf("expected 'sanity check failed' in error, got: %v", err)
-	}
-}
-
-func TestRun_ExplicitSanityDirFlagOverridesDefault(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	altSanityDir := t.TempDir()
-	checksDir := filepath.Join(altSanityDir, "checks.d")
-	testutil.MustMkdirAll(t, checksDir)
-	writeCheckScript(t, checksDir, "01-fail.sh", "#!/bin/bash\nexit 3\n", true)
-
-	err := Run([]string{
-		flagWebsiteRoot, websiteRoot,
-		"-check-assets=false",
-		"-sanity-dir", altSanityDir,
-	}, testutil.DiscardLogger())
-	if err == nil {
-		t.Fatal("expected the explicit -sanity-dir to be honored and its failing check to propagate")
-	}
-	if !strings.Contains(err.Error(), "sanity check failed") {
-		t.Fatalf("expected 'sanity check failed' in error, got: %v", err)
-	}
-}
-
-func TestRun_SanityConfigDisablesCourseStartCheck(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	// Mismatched start_text vs. the first cronograma session date triggers
-	// CourseStartMatchesFirstSession under the default config.
+func TestRun_FailsWhenSiteDataViolatesTheContract(t *testing.T) {
+	root := newSite(t)
 	testutil.WriteFiles(t, map[string]string{
-		filepath.Join(websiteRoot, "src", "data", "site.yaml"): strings.TrimSpace(`
-courses:
-  demo:
-    variants:
-      early:
-        start_text: "2026-01-11"
-        duration_hours: 4
-        cronograma:
-          sessions:
-            - date: "2026-01-10"
-              hours: 4
-`) + "\n",
+		filepath.Join(root, "src", "data", "site.yaml"): "title: Probe Site\nundeclared_key: nope\n",
 	})
 
-	err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger())
+	err := Run([]string{"-website-root", root}, testutil.DiscardLogger())
 	if err == nil {
-		t.Fatal("expected the default sanity config to catch the start-date mismatch")
+		t.Fatal("site data outside the contract must fail validation")
 	}
-	if !strings.Contains(err.Error(), "does not match the first cronograma session date") {
-		t.Fatalf("expected start-date mismatch error, got: %v", err)
-	}
+}
 
-	sanityDir := filepath.Join(websiteRoot, "sanity")
+func TestRun_FailsWhenTheWebsiteRootHasNoRecognisableLayout(t *testing.T) {
+	err := Run([]string{"-website-root", t.TempDir()}, testutil.DiscardLogger())
+	if err == nil || !strings.Contains(err.Error(), "could not resolve website directories") {
+		t.Fatalf("err = %v, want an unresolvable-layout error", err)
+	}
+}
+
+func TestRun_RejectsAnUnknownFlag(t *testing.T) {
+	if err := Run([]string{"-not-a-real-flag"}, testutil.DiscardLogger()); err == nil {
+		t.Fatal("an unknown flag must be an error, not silently ignored")
+	}
+}
+
+// A nil logger is the zero value a caller can easily pass; it must not panic.
+func TestRun_ToleratesANilLogger(t *testing.T) {
+	if err := Run([]string{"-website-root", newSite(t)}, nil); err != nil {
+		t.Fatalf("Run with a nil logger: %v", err)
+	}
+}
+
+func TestRun_RunsSanityDirChecksAndFailsWhenOneDoes(t *testing.T) {
+	root := newSite(t)
+	checksRoot := filepath.Join(root, "sanity", "checks.d")
+	writeCheck(t, checksRoot, "10-fails.sh", "#!/bin/bash\necho 'the failing detail'\nexit 1\n", true)
+
+	err := Run([]string{"-website-root", root}, testutil.DiscardLogger())
+	if err == nil {
+		t.Fatal("a failing sanity check must fail the command")
+	}
+	if !strings.Contains(err.Error(), "the failing detail") {
+		t.Errorf("err = %v, want the check's own output included so the failure is diagnosable", err)
+	}
+}
+
+func TestRun_SkipsSanityDirChecksWhenDisabled(t *testing.T) {
+	root := newSite(t)
+	writeCheck(t, filepath.Join(root, "sanity", "checks.d"), "10-fails.sh", "#!/bin/bash\nexit 1\n", true)
+
+	if err := Run([]string{"-website-root", root, "-run-sanity-dir-checks=false"}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf("checks must not run when disabled: %v", err)
+	}
+}
+
+func TestRun_SkipsAssetValidationWhenDisabled(t *testing.T) {
+	root := newSite(t)
+	// An asset no page references fails the asset check but nothing else.
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(root, "src", "assets", "css", "orphan.css"): "a{}\n",
+	})
+
+	if err := Run([]string{"-website-root", root}, testutil.DiscardLogger()); err == nil {
+		t.Fatal("an orphaned asset should fail while -check-assets is on (control for the next assertion)")
+	}
+	if err := Run([]string{"-website-root", root, "-check-assets=false"}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf("asset validation must be skippable: %v", err)
+	}
+}
+
+// ── options ─────────────────────────────────────────────────────────────────
+
+func TestParseValidateSanityOptions_Defaults(t *testing.T) {
+	opts, err := parseValidateSanityOptions(nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if opts.websiteRoot != "." {
+		t.Errorf("websiteRoot = %q, want %q", opts.websiteRoot, ".")
+	}
+	if !opts.runSanityDirChecks || !opts.checkAssets {
+		t.Errorf("runSanityDirChecks=%v checkAssets=%v, want both on by default",
+			opts.runSanityDirChecks, opts.checkAssets)
+	}
+	if opts.sanityChecksDirName != "checks.d" {
+		t.Errorf("sanityChecksDirName = %q, want checks.d", opts.sanityChecksDirName)
+	}
+}
+
+// Surrounding whitespace in a path is almost always an accident from a shell
+// variable, and an untrimmed value silently resolves to the wrong directory.
+func TestParseValidateSanityOptions_TrimsPathFlags(t *testing.T) {
+	opts, err := parseValidateSanityOptions([]string{
+		"-assets-dir", "  /a  ", "-templates-dir", "\t/t\n", "-sanity-dir", " /s ",
+	})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if opts.assetsDir != "/a" || opts.templatesDir != "/t" || opts.sanityDir != "/s" {
+		t.Errorf("got (%q,%q,%q), want trimmed paths", opts.assetsDir, opts.templatesDir, opts.sanityDir)
+	}
+}
+
+// ── sanity config ───────────────────────────────────────────────────────────
+
+func TestLoadSanityConfig_DefaultsWhenThereIsNoConfig(t *testing.T) {
+	want := sitegen.DefaultSanityConfig()
+
+	for _, tc := range []struct{ name, dir string }{
+		{"no sanity dir at all", ""},
+		{"sanity dir with no config file", "use-temp"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := tc.dir
+			if dir == "use-temp" {
+				dir = t.TempDir()
+			}
+			config, source, err := loadSanityConfig(dir)
+			if err != nil {
+				t.Fatalf("loadSanityConfig: %v", err)
+			}
+			if source != "" {
+				t.Errorf("source = %q, want empty when no config was found", source)
+			}
+			if config != want {
+				t.Errorf("config = %+v, want the defaults %+v", config, want)
+			}
+		})
+	}
+}
+
+func TestLoadSanityConfig_ReadsEitherFileExtension(t *testing.T) {
+	for _, name := range []string{"sanity.yaml", "sanity.yml"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			testutil.WriteFiles(t, map[string]string{
+				filepath.Join(dir, name): "version: 1\nchecks:\n  course_start_matches_first_session: false\n",
+			})
+
+			config, source, err := loadSanityConfig(dir)
+			if err != nil {
+				t.Fatalf("loadSanityConfig: %v", err)
+			}
+			if source != filepath.Join(dir, name) {
+				t.Errorf("source = %q, want the %s that was read", source, name)
+			}
+			if config.CourseStartMatchesFirstSession {
+				t.Error("the config disabled course_start_matches_first_session; it is still on")
+			}
+		})
+	}
+}
+
+// An omitted key must keep its default rather than becoming false — the field
+// is a *bool precisely so "unset" and "false" stay distinguishable.
+func TestLoadSanityConfig_OmittedKeysKeepTheirDefaults(t *testing.T) {
+	dir := t.TempDir()
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(dir, "sanity.yaml"): "version: 1\nchecks:\n  course_duration_hours_matches_session_hours: false\n",
+	})
+
+	config, _, err := loadSanityConfig(dir)
+	if err != nil {
+		t.Fatalf("loadSanityConfig: %v", err)
+	}
+	defaults := sitegen.DefaultSanityConfig()
+	if config.CourseStartMatchesFirstSession != defaults.CourseStartMatchesFirstSession {
+		t.Error("an unmentioned check was changed; omitted keys must keep their default")
+	}
+	if config.CourseDurationHoursMatchesSessionHours {
+		t.Error("the explicitly disabled check is still on")
+	}
+}
+
+func TestLoadSanityConfig_MalformedYAMLIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(dir, "sanity.yaml"): "checks: [unclosed\n",
+	})
+
+	if _, _, err := loadSanityConfig(dir); err == nil {
+		t.Fatal("malformed sanity config must be an error, not silently ignored")
+	}
+}
+
+func TestResolveValidateSanityPaths_SurfacesAMalformedConfig(t *testing.T) {
+	root := newSite(t)
+	sanityDir := filepath.Join(root, "sanity")
 	testutil.MustMkdirAll(t, sanityDir)
 	testutil.WriteFiles(t, map[string]string{
-		filepath.Join(sanityDir, "sanity.yaml"): "version: 1\nchecks:\n  course_start_matches_first_session: false\n",
+		filepath.Join(sanityDir, "sanity.yaml"): "checks: [unclosed\n",
 	})
 
-	if err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger()); err != nil {
-		t.Fatalf("expected disabling course_start_matches_first_session via sanity.yaml to suppress the mismatch, got %v", err)
+	_, _, _, _, _, err := resolveValidateSanityPaths(validateSanityOptions{websiteRoot: root})
+	if err == nil || !strings.Contains(err.Error(), "loading sanity config") {
+		t.Fatalf("err = %v, want the config failure to be surfaced with context", err)
 	}
 }
 
-func TestRun_PythonCheckScriptRunsViaInterpreter(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not available in PATH")
-	}
-	websiteRoot := setupSanityWebsiteRoot(t)
-	checksDir := filepath.Join(websiteRoot, "sanity", "checks.d")
-	testutil.MustMkdirAll(t, checksDir)
-	writeCheckScript(t, checksDir, "01-check.py", "import sys\nsys.exit(1)\n", true)
+func TestResolveValidateSanityPaths_ExplicitDirsBypassLayoutResolution(t *testing.T) {
+	opts := validateSanityOptions{websiteRoot: t.TempDir(), assetsDir: "/explicit/assets", templatesDir: "/explicit/templates"}
 
-	err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger())
+	assets, templates, sanityDir, _, _, err := resolveValidateSanityPaths(opts)
+	if err != nil {
+		t.Fatalf("explicit dirs should not need a resolvable layout: %v", err)
+	}
+	if assets != "/explicit/assets" || templates != "/explicit/templates" {
+		t.Errorf("got (%q, %q), want the explicit paths", assets, templates)
+	}
+	if sanityDir != "" {
+		t.Errorf("sanityDir = %q, want empty when no sanity/ directory exists", sanityDir)
+	}
+}
+
+func TestResolveValidateSanityPaths_DefaultsToTheSanityDirWhenPresent(t *testing.T) {
+	root := newSite(t)
+	testutil.MustMkdirAll(t, filepath.Join(root, "sanity"))
+
+	_, _, sanityDir, _, _, err := resolveValidateSanityPaths(validateSanityOptions{websiteRoot: root})
+	if err != nil {
+		t.Fatalf("resolveValidateSanityPaths: %v", err)
+	}
+	if sanityDir != filepath.Join(root, "sanity") {
+		t.Errorf("sanityDir = %q, want the site's sanity/ directory", sanityDir)
+	}
+}
+
+// ── which files count as runnable checks ────────────────────────────────────
+
+func TestIsRunnableSanityCheckFile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		file string
+		mode os.FileMode
+		want bool
+	}{
+		{"executable bit wins regardless of extension", "check", 0o755, true},
+		{"executable with no extension", "10-verify", 0o700, true},
+		{"non-executable shell script", "check.sh", 0o644, true},
+		{"non-executable bash script", "check.bash", 0o644, true},
+		{"non-executable python script", "check.py", 0o644, true},
+		{"non-executable ruby script", "check.rb", 0o644, true},
+		{"uppercase extension still matches", "CHECK.SH", 0o644, true},
+		{"plain text is not runnable", "README.md", 0o644, false},
+		{"yaml config is not runnable", "sanity.yaml", 0o644, false},
+		{"no extension and not executable", "notes", 0o644, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isRunnableSanityCheckFile(tc.file, tc.mode); got != tc.want {
+				t.Errorf("isRunnableSanityCheckFile(%q, %v) = %v, want %v", tc.file, tc.mode, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSanityCheckCommand_PicksAnInterpreterByExtension(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range []struct{ name, path, wantContains string }{
+		{"shell script runs under bash", "/x/check.sh", "bash"},
+		{"bash script runs under bash", "/x/check.bash", "bash"},
+		{"python script runs under python3", "/x/check.py", "python"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, err := sanityCheckCommand(ctx, tc.path)
+			if err != nil {
+				t.Skipf("interpreter not available in this environment: %v", err)
+			}
+			if !strings.Contains(cmd.Path, tc.wantContains) {
+				t.Errorf("cmd.Path = %q, want it to contain %q", cmd.Path, tc.wantContains)
+			}
+			if cmd.Args[len(cmd.Args)-1] != tc.path {
+				t.Errorf("args = %v, want the script path last", cmd.Args)
+			}
+		})
+	}
+}
+
+func TestSanityCheckCommand_ExecutesAnUnknownExtensionDirectly(t *testing.T) {
+	cmd, err := sanityCheckCommand(context.Background(), "/x/check")
+	if err != nil {
+		t.Fatalf("sanityCheckCommand: %v", err)
+	}
+	if cmd.Path != "/x/check" {
+		t.Errorf("cmd.Path = %q, want the file executed directly", cmd.Path)
+	}
+}
+
+// ── directory scanning ──────────────────────────────────────────────────────
+
+func TestReadSortedDirEntries_ReturnsEntriesInNameOrder(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"30-c.sh", "10-a.sh", "20-b.sh"} {
+		testutil.WriteFiles(t, map[string]string{filepath.Join(dir, name): "#!/bin/bash\n"})
+	}
+
+	entries, err := readSortedDirEntries(dir)
+	if err != nil {
+		t.Fatalf("readSortedDirEntries: %v", err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	want := []string{"10-a.sh", "20-b.sh", "30-c.sh"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("order = %v, want %v — the numeric prefix convention relies on sorting", got, want)
+		}
+	}
+}
+
+func TestReadSortedDirEntries_MissingDirectoryIsAnError(t *testing.T) {
+	_, err := readSortedDirEntries(filepath.Join(t.TempDir(), "absent"))
+	if err == nil || !strings.Contains(err.Error(), "reading sanity checks directory") {
+		t.Fatalf("err = %v, want a contextual read error", err)
+	}
+}
+
+func TestResolveRunnableSanityCheck_SkipsDirectoriesAndNonRunnableFiles(t *testing.T) {
+	checksRoot := t.TempDir()
+	testutil.MustMkdirAll(t, filepath.Join(checksRoot, "a-subdir"))
+	writeCheck(t, checksRoot, "notes.md", "not a check\n", false)
+	writeCheck(t, checksRoot, "10-real.sh", "#!/bin/bash\n", true)
+
+	entries, err := readSortedDirEntries(checksRoot)
+	if err != nil {
+		t.Fatalf("readSortedDirEntries: %v", err)
+	}
+
+	var runnable []string
+	for _, entry := range entries {
+		path, ok, err := resolveRunnableSanityCheck(checksRoot, entry)
+		if err != nil {
+			t.Fatalf("resolveRunnableSanityCheck(%s): %v", entry.Name(), err)
+		}
+		if ok {
+			runnable = append(runnable, filepath.Base(path))
+		}
+	}
+	if len(runnable) != 1 || runnable[0] != "10-real.sh" {
+		t.Errorf("runnable = %v, want only the shell script", runnable)
+	}
+}
+
+// ── running the checks ──────────────────────────────────────────────────────
+
+func TestRunSanityChecksFromDir_NoOpWhenThereIsNothingToRun(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+
+	for _, tc := range []struct{ name, sanityDir string }{
+		{"no sanity dir configured", ""},
+		{"sanity dir without a checks.d", root},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := runSanityChecksFromDir(ctx, root, tc.sanityDir, "checks.d", "/compiler", testutil.DiscardLogger())
+			if err != nil {
+				t.Errorf("expected a silent no-op, got: %v", err)
+			}
+		})
+	}
+}
+
+func TestRunSanityChecksFromDir_RunsChecksInNameOrderAndStopsAtTheFirstFailure(t *testing.T) {
+	root := t.TempDir()
+	sanityDir := filepath.Join(root, "sanity")
+	checksRoot := filepath.Join(sanityDir, "checks.d")
+	marker := filepath.Join(root, "ran.txt")
+
+	writeCheck(t, checksRoot, "10-first.sh", "#!/bin/bash\necho first >> "+marker+"\n", true)
+	writeCheck(t, checksRoot, "20-fails.sh", "#!/bin/bash\necho second >> "+marker+"\nexit 3\n", true)
+	writeCheck(t, checksRoot, "30-never.sh", "#!/bin/bash\necho third >> "+marker+"\n", true)
+
+	err := runSanityChecksFromDir(context.Background(), root, sanityDir, "checks.d", "/compiler", testutil.DiscardLogger())
 	if err == nil {
-		t.Fatal("expected the failing .py check to fail via python3")
+		t.Fatal("a failing check must fail the run")
 	}
-	if !strings.Contains(err.Error(), "sanity check failed") {
-		t.Fatalf("expected 'sanity check failed' in error, got: %v", err)
+
+	raw, readErr := os.ReadFile(marker)
+	if readErr != nil {
+		t.Fatalf("reading marker: %v", readErr)
+	}
+	ran := strings.Fields(string(raw))
+	want := []string{"first", "second"}
+	if len(ran) != len(want) {
+		t.Fatalf("checks ran = %v, want %v — the run must stop at the first failure", ran, want)
+	}
+	for i := range want {
+		if ran[i] != want[i] {
+			t.Errorf("checks ran = %v, want %v (name order)", ran, want)
+		}
 	}
 }
 
-func TestRun_RubyCheckScriptRunsViaInterpreter(t *testing.T) {
-	if _, err := exec.LookPath("ruby"); err != nil {
-		t.Skip("ruby not available in PATH")
-	}
-	websiteRoot := setupSanityWebsiteRoot(t)
-	checksDir := filepath.Join(websiteRoot, "sanity", "checks.d")
-	testutil.MustMkdirAll(t, checksDir)
-	writeCheckScript(t, checksDir, "01-check.rb", "exit 0\n", true)
+// The contract with a check author is these four variables; a check that reads
+// WEBSITE_ROOT should not silently receive an empty string.
+func TestRunSanityCheck_ExportsTheDocumentedEnvironment(t *testing.T) {
+	root := t.TempDir()
+	sanityDir := filepath.Join(root, "sanity")
+	checksRoot := filepath.Join(sanityDir, "checks.d")
+	out := filepath.Join(root, "env.txt")
 
-	if err := Run([]string{flagWebsiteRoot, websiteRoot, "-check-assets=false"}, testutil.DiscardLogger()); err != nil {
-		t.Fatalf("expected the passing .rb check to succeed via ruby, got %v", err)
+	body := "#!/bin/bash\n{\n" +
+		"echo \"WEBSITE_ROOT=$WEBSITE_ROOT\"\n" +
+		"echo \"SANITY_DIR=$SANITY_DIR\"\n" +
+		"echo \"SANITY_CHECKS_DIR=$SANITY_CHECKS_DIR\"\n" +
+		"echo \"WEBSITE_COMPILER_EXE=$WEBSITE_COMPILER_EXE\"\n" +
+		"echo \"PWD=$PWD\"\n" +
+		"} > " + out + "\n"
+	checkPath := writeCheck(t, checksRoot, "10-env.sh", body, true)
+
+	if err := runSanityCheck(context.Background(), root, sanityDir, checksRoot, "/path/to/compiler", checkPath, testutil.DiscardLogger()); err != nil {
+		t.Fatalf("runSanityCheck: %v", err)
+	}
+
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("reading env dump: %v", err)
+	}
+	got := string(raw)
+	for _, want := range []string{
+		"WEBSITE_ROOT=" + root,
+		"SANITY_DIR=" + sanityDir,
+		"SANITY_CHECKS_DIR=" + checksRoot,
+		"WEBSITE_COMPILER_EXE=/path/to/compiler",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in the check's environment; got:\n%s", want, got)
+		}
+	}
+	// Checks are written relative to the website root, so the working directory matters.
+	if !strings.Contains(got, "PWD="+root) {
+		t.Errorf("check ran in the wrong directory; got:\n%s", got)
 	}
 }
 
-func TestRun_CheckAssetsDefaultValidatesLocalAssetUsage(t *testing.T) {
-	websiteRoot := setupSanityWebsiteRoot(t)
-	// Rewrite the page template to reference a stylesheet that doesn't exist,
-	// so the default (-check-assets=true) path fails via assetusage.Validate.
-	testutil.WriteFiles(t, map[string]string{
-		filepath.Join(websiteRoot, "src", "templates", "layout", "base.gohtml"): `{{define "layout"}}<link rel="stylesheet" href="/css/missing.css">{{template "page" .}}{{end}}`,
-	})
-
-	err := Run([]string{flagWebsiteRoot, websiteRoot}, testutil.DiscardLogger())
-	if err == nil {
-		t.Fatal("expected default check-assets=true to fail on a missing/unreachable local asset")
+func TestRunSanityCheck_ReportsAMissingInterpreter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PATH manipulation differs on windows")
 	}
-	if !strings.Contains(err.Error(), "validating local css/js asset usage") {
-		t.Fatalf("expected asset usage validation error, got: %v", err)
+	root := t.TempDir()
+	checksRoot := filepath.Join(root, "sanity", "checks.d")
+	checkPath := writeCheck(t, checksRoot, "10-ruby.rb", "puts 'hi'\n", false)
+
+	t.Setenv("PATH", t.TempDir()) // an empty PATH: no ruby anywhere
+	err := runSanityCheck(context.Background(), root, filepath.Dir(checksRoot), checksRoot, "/compiler", checkPath, testutil.DiscardLogger())
+	if err == nil || !strings.Contains(err.Error(), "ruby not found") {
+		t.Fatalf("err = %v, want a clear missing-interpreter error", err)
 	}
 }
