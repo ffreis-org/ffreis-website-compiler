@@ -87,6 +87,12 @@ var (
 	// baseHrefTagRE extracts the href value from a <base href="..."> tag.
 	baseHrefTagRE = regexp.MustCompile(`(?is)<base\s+[^>]*href=["']([^"']+)["'][^>]*>`)
 
+	// metaCharsetTagRE matches the document's encoding declaration in either
+	// spelling the HTML spec allows: <meta charset="utf-8"> and the legacy
+	// <meta http-equiv="Content-Type" content="text/html; charset=utf-8">.
+	// Used to keep head injections from preceding it.
+	metaCharsetTagRE = regexp.MustCompile(`(?is)<meta\s+[^>]*charset[^>]*>`)
+
 	// Regexes for validateRenderedPageStructure.
 	titleTagRE        = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	h1TagRE           = regexp.MustCompile(`(?is)<h1[^>]*>(.*?)</h1>`)
@@ -240,6 +246,18 @@ func prepareBuild(args []string, logger *slog.Logger) (opts buildOptions, assets
 	opts, err = parseBuildOptions(args)
 	if err != nil {
 		return
+	}
+
+	// Resolved and validated here (fails the build fast, before any page is
+	// rendered) rather than lazily on first use inside transformPage — the
+	// same "fail fast on a missing external tool" shape as
+	// maybeRunSanityDirChecks resolving python3/ruby via exec.LookPath.
+	opts.srcsetGen = newSrcsetGenerator(opts)
+	if opts.srcsetGen != nil {
+		if checkErr := opts.srcsetGen.checkAvailable(); checkErr != nil {
+			err = checkErr
+			return
+		}
 	}
 
 	assetsDir, templatesDir, err = resolveBuildPaths(opts)

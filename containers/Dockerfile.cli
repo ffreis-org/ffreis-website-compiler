@@ -46,6 +46,12 @@ RUN --mount=type=secret,id=github_token \
 
 FROM ${RUNTIME_IMAGE}
 
+# webp provides the cwebp CLI, required only when a build passes
+# -generate-srcset (default off — see internal/buildcmd/srcset.go and
+# .claude/reference/automatic-page-transforms.md). No pure-Go encoder
+# produces lossy WebP, so this is the one external-binary dependency this
+# image carries; every other build path never invokes it.
+
 # DL3008 (pin apt versions) is waived deliberately: these are Debian
 # base-image packages whose available versions change with every bookworm
 # point release, so a pin here breaks the build on each base bump rather
@@ -53,7 +59,7 @@ FROM ${RUNTIME_IMAGE}
 # fixes this layer. The directive must sit immediately above the
 # instruction, with no comment between it and the RUN.
 # hadolint ignore=DL3008
-RUN apt-get update   && apt-get install -y --no-install-recommends ca-certificates   && rm -rf /var/lib/apt/lists/*
+RUN apt-get update   && apt-get install -y --no-install-recommends ca-certificates webp   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace
 
