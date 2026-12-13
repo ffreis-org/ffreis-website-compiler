@@ -78,6 +78,13 @@ type buildOptions struct {
 	// sections.<name>: false AFTER contract validation, so it needs no contract
 	// entry and cannot dangle.
 	disabledSections []string
+	// recaptchaSiteKey overrides the recaptcha_site_key site-data value for this
+	// build — e.g. a dev deployment using Google's always-passing test key while
+	// the data repo carries the production key. Written into siteData AFTER
+	// contract validation, so it needs no contract entry and cannot trip the
+	// strict site-data layer merge, which rejects the same scalar being defined
+	// by two layers. Empty (the default) leaves the data-repo value in place.
+	recaptchaSiteKey string
 	// basePath mirrors site_data["base_path"] (e.g. "/en") and is populated by
 	// the build command after siteData is loaded. It is prepended to absolute
 	// asset references emitted by fingerprintLocalAssets so they remain
@@ -141,6 +148,7 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	fs.StringVar(&runtimePrefixesFlag, "runtime-prefixes", "", "comma-separated URL prefixes served by a non-static origin behind the same hostname (e.g. '/api/'); links under these prefixes are skipped by the internal link checker because no file is ever compiled for them. Merged with any declared in site data under runtime_prefixes. A bare '/' is rejected")
 	var disableSectionsFlag string
 	fs.StringVar(&disableSectionsFlag, "disable-sections", "", disableSectionsHelpText())
+	fs.StringVar(&opts.recaptchaSiteKey, "recaptcha-site-key", "", "override the recaptcha_site_key value coming from site data (e.g. Google's always-passing test key on a dev build while the data repo holds the production key); injected after contract validation, so it needs no contract entry and cannot conflict with the strict site-data layer merge; empty leaves the site-data value in place")
 	var assetsIgnoreFlag string
 	fs.StringVar(&assetsIgnoreFlag, "assets-ignore", "", "comma-separated glob patterns (path.Match syntax, relative to the assets dir — e.g. 'js/examples/*.js,js/ports/*.js') exempting local css/js files from the unused-asset check: files kept for a reason other than a page loading them (type declarations, scripts a different tool runs)")
 	var passthroughFilesFlag string
