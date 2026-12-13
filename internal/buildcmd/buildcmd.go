@@ -975,15 +975,24 @@ func generateSitemapFromPages(baseURL, templatesDir string, pages []sitegen.Page
 // and returns the set of asset paths (without leading "/") that appear on more than one page.
 // These scripts benefit from being cached externally rather than inlined into every HTML file.
 func collectSharedScripts(renderedPages map[string]string) map[string]bool {
+	// Count PAGES, not references. A script tagged twice on one page is still
+	// used by one page, and inlining it there is correct -- counting
+	// references would mark it shared and push it out to a separately-fetched
+	// cached file for no benefit.
 	usageCount := make(map[string]int, 16)
 	for _, html := range renderedPages {
-		matches := scriptTagRE.FindAllStringSubmatch(html, -1)
-		for _, m := range matches {
+		seenOnPage := make(map[string]bool, 8)
+		for _, m := range scriptTagRE.FindAllStringSubmatch(html, -1) {
 			src := m[1]
 			if isExternalRef(src) {
 				continue
 			}
-			usageCount[strings.TrimPrefix(src, "/")]++
+			path := strings.TrimPrefix(src, "/")
+			if seenOnPage[path] {
+				continue
+			}
+			seenOnPage[path] = true
+			usageCount[path]++
 		}
 	}
 	shared := make(map[string]bool, len(usageCount))
