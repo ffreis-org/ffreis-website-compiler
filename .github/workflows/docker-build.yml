@@ -45,12 +45,19 @@ jobs:
       # The callee had the mirror-image of this bug -- its job named
       # `actions: read` while its own workflow-level block omitted it, which
       # a job may narrow but never widen -- so granting it here was
-      # necessary but not sufficient until
-      # FelipeFuhr/ffreis-workflows-container#76 fixed that end. Hence the
-      # pin below is that merge commit, not f242b16.
+      # necessary but not sufficient (ffreis-workflows-container#76).
+      #
+      # Nor was that the last cause. The callee also declared its own
+      # `concurrency:` as `${{ github.workflow }}-${{ github.ref }}`, and
+      # `github.workflow` inside a CALLED workflow resolves to the CALLER's
+      # name -- so it computed the identical group to the block above, with
+      # cancel-in-progress, and was rejected at compile time. Removed in
+      # ffreis-workflows-container#77; the pin below is that merge commit.
+      # Keep this file's own concurrency block: concurrency belongs to the
+      # caller, which is the only side that knows its own identity.
       actions: read
       packages: write
-    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@acd1d622a8b6e1bdb5ed2daa7704e6d11e32b89a
+    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@26c56b89acf37eb6531ac3ec472cb8a4b751a922
     with:
       image: "website-compiler-cli"
       containerfile: "containers/Dockerfile.cli"
