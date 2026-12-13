@@ -18,8 +18,10 @@ jobs:
       go-version: "1.25.8"
       working-directory: "."
       # internal/sitemap moved to github.com/ffreis-org/ffreis-seo-core's own
-      # pkg/sitemap (adopt-seo-core-engine) -- its fuzz target now lives, and
-      # is fuzzed, in that repo's own CI instead.
+      # pkg/sitemap -- its fuzz target moved with it and is fuzzed in that
+      # repo's nightly instead. Only sitegen still carries a Fuzz* target
+      # here; listing a package with none makes this job fail rather than
+      # no-op, so this list is not "every internal package".
       packages: "./internal/sitegen"
       fuzz-targets: "Fuzz"
       fuzz-time: "20s"
