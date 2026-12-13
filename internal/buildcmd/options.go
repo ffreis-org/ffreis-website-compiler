@@ -11,6 +11,12 @@ import (
 	"ffreis-website-compiler/internal/cmdutil"
 )
 
+// Content source values for -content-source.
+const (
+	contentSourceProd = "prod"
+	contentSourceMock = "mock"
+)
+
 type buildOptions struct {
 	websiteRoot    string
 	assetsDir      string
@@ -203,6 +209,8 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	fs.StringVar(&runtimePrefixesFlag, "runtime-prefixes", "", "comma-separated URL prefixes served by a non-static origin behind the same hostname (e.g. '/api/'); links under these prefixes are skipped by the internal link checker because no file is ever compiled for them. Merged with any declared in site data under runtime_prefixes. A bare '/' is rejected")
 	var disableSectionsFlag string
 	fs.StringVar(&disableSectionsFlag, "disable-sections", "", disableSectionsHelpText())
+	var enableSectionsFlag string
+	fs.StringVar(&enableSectionsFlag, "enable-sections", "", "comma-separated content sections to turn ON for this build, overriding their declared default in <website-root>/flags/flags.json. Requires a registry: without one, sections are already on by default and this flag would be meaningless, so passing it is an error rather than a silent no-op. -disable-sections wins on conflict")
 	fs.StringVar(&opts.recaptchaSiteKey, "recaptcha-site-key", "", "override the recaptcha_site_key value coming from site data (e.g. Google's always-passing test key on a dev build while the data repo holds the production key); injected after contract validation, so it needs no contract entry and cannot conflict with the strict site-data layer merge; empty leaves the site-data value in place")
 	var assetsIgnoreFlag string
 	fs.StringVar(&assetsIgnoreFlag, "assets-ignore", "", "comma-separated glob patterns (path.Match syntax, relative to the assets dir — e.g. 'js/examples/*.js,js/ports/*.js') exempting local css/js files from the unused-asset check: files kept for a reason other than a page loading them (type declarations, scripts a different tool runs)")
@@ -218,7 +226,7 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	fs.StringVar(&opts.projectsFile, "projects-file", "", "path to projects.yaml (ffreis-projects repo); enables /projects/ paginated page generation when set")
 	fs.StringVar(&opts.coursesFile, "courses-file", "", "path to courses.yaml (ffreis-courses repo); enables /courses/ paginated page generation when set")
 	fs.StringVar(&opts.listingsFile, "listings-file", "", "path to a listings YAML file (shaped as a top-level \"listings:\" key); enables /listings/<id>/ detail-page generation when set")
-	fs.StringVar(&opts.contentSource, "content-source", "prod", `content source: "prod" (default) or "mock". When "prod", any content path containing /mock/ is a fatal error so mock data cannot reach production by accident.`)
+	fs.StringVar(&opts.contentSource, "content-source", contentSourceProd, `content source: "prod" (default) or "mock". When "prod", any content path containing /mock/ is a fatal error so mock data cannot reach production by accident.`)
 	fs.BoolVar(&opts.allowBlanketRobotsDisallow, "allow-blanket-robots-disallow", false, "allow a committed robots.txt that disallows all crawlers under User-agent: * even on a non-mock (real content) build; without this flag, such a robots.txt fails the build so a dev-only block cannot silently ship to prod")
 	fs.IntVar(&opts.itemsPerPage, "items-per-page", 12, "number of items per paginated page for projects, courses, and blog")
 
@@ -258,7 +266,8 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 			"Remove the flag; authored .html hrefs are rewritten automatically")
 	}
 
-	if err := validateMockContentPaths(opts); err != nil {
+	if err := assertNoMockContent(opts.contentSource,
+		opts.postsDir, opts.projectsFile, opts.coursesFile, opts.listingsFile); err != nil {
 		return buildOptions{}, err
 	}
 
@@ -297,31 +306,25 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 
 	opts.siblingBasePaths = splitCommaList(siblingBasePathsFlag)
 	opts.runtimePrefixes = splitCommaList(runtimePrefixesFlag)
-	opts.disabledSections = splitCommaList(disableSectionsFlag)
+	// Section gating resolves against the site's flag registry when it
+	// declares one. The difference between the two modes is the entire point
+	// of the registry: with no registry, absent configuration means "publish
+	// everything"; with one, absent configuration means each section's
+	// declared default, which for a not-ready section is off. See
+	// sectiongates.go.
+	disabledSections, err := resolveSectionGates(
+		findFlagRegistry(opts.websiteRoot),
+		splitCommaList(enableSectionsFlag),
+		splitCommaList(disableSectionsFlag),
+	)
+	if err != nil {
+		return buildOptions{}, err
+	}
+	opts.disabledSections = disabledSections
 	opts.assetsIgnore = splitCommaList(assetsIgnoreFlag)
 	opts.passthroughFiles = splitCommaList(passthroughFilesFlag)
 
 	return opts, nil
-}
-
-// validateMockContentPaths is the anti-leak guard: it rejects any /mock/
-// content path when content-source is prod (the default), so mock data
-// cannot be baked into a prod build by accident.
-func validateMockContentPaths(opts buildOptions) error {
-	if opts.contentSource == "mock" {
-		return nil
-	}
-	for _, p := range []string{opts.postsDir, opts.projectsFile, opts.coursesFile, opts.listingsFile} {
-		if strings.Contains(p, "/mock/") || strings.HasSuffix(p, "/mock") {
-			return fmt.Errorf(
-				"content path %q contains /mock/ but --content-source=%q: "+
-					"mock content cannot be used in a prod build; "+
-					"pass --content-source=mock to enable mock content",
-				p, opts.contentSource,
-			)
-		}
-	}
-	return nil
 }
 
 // splitCommaList splits a comma-separated flag value into a trimmed,
