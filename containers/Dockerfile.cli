@@ -51,13 +51,13 @@ FROM ${RUNTIME_IMAGE}
 # .claude/reference/automatic-page-transforms.md). No pure-Go encoder
 # produces lossy WebP, so this is the one external-binary dependency this
 # image carries; every other build path never invokes it.
+
 # DL3008 (pin apt versions) is waived deliberately: these are Debian
 # base-image packages whose available versions change with every bookworm
 # point release, so a pin here breaks the build on each base bump rather
 # than making it reproducible -- RUNTIME_IMAGE is the pin that actually
-# fixes this layer. main carries the identical unpinned line; it simply
-# never gets linted, because the hook only checks Dockerfiles that a
-# commit touches. The ignore must sit immediately above the instruction.
+# fixes this layer. The directive must sit immediately above the
+# instruction, with no comment between it and the RUN.
 # hadolint ignore=DL3008
 RUN apt-get update   && apt-get install -y --no-install-recommends ca-certificates webp   && rm -rf /var/lib/apt/lists/*
 
