@@ -24,6 +24,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Caller-side top-level block. Every reusable workflow in this fleet
+# declares one, and ffreis-workflows-container#71 found its absence on the
+# CALLER was half of why this call would not compile.
+permissions:
+  contents: read
+  actions: read
+  packages: write
+
 jobs:
   docker:
     permissions:

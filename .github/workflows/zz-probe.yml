@@ -1,0 +1,22 @@
+name: ZZ Probe
+on:
+  push:
+    branches: [fix/container-build-private-deps]
+
+permissions:
+  contents: read
+  actions: read
+  packages: write
+
+jobs:
+  probe:
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@acd1d622a8b6e1bdb5ed2daa7704e6d11e32b89a
+    with:
+      image: "probe"
+      containerfile: "containers/Dockerfile.cli"
+      context: "."
+      push: false
