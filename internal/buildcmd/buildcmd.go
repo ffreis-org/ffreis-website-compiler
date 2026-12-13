@@ -561,6 +561,9 @@ func writePages(logger *slog.Logger, opts buildOptions, pages []sitegen.PageTemp
 		}
 		htmlOut = injectHreflangAlternates(htmlOut, siteData, page.Name)
 		htmlOut = injectLangSwitcherHrefs(htmlOut, siteData, page.Name)
+		if err := validateLangSwitcherCoverage(htmlOut, siteData, page.Name); err != nil {
+			return err
+		}
 		for k, v := range pageCopy {
 			allToCopy[k] = v
 		}

@@ -9,12 +9,27 @@ import (
 
 // ── injectLangSwitcherHrefs ─────────────────────────────────────────────────
 
-// The switcher anchor as the header template renders it: a static root href
-// that this transform rewrites to the parallel page in the sibling language.
+// The switcher anchor as ffreis-website's, flemming-website's and
+// petlook-website's header templates render it: class="lang-flag" first,
+// then a static root href that this transform rewrites to the parallel page
+// in the sibling language.
 func switcherHTML(hrefs ...string) string {
 	var sb strings.Builder
 	for _, href := range hrefs {
 		sb.WriteString(`<a class="lang-flag" href="` + href + `">flag</a>`)
+	}
+	return sb.String()
+}
+
+// switcherHTMLHreflang renders the switcher anchor the way
+// vanessa-sogari-website's nav.gohtml actually does, and has since its first
+// import: href first, then a non-empty hreflang attribute, and NO
+// class="lang-flag" at all. This is the real shape of the historical bug —
+// injectLangSwitcherHrefs must recognize it by hreflang alone.
+func switcherHTMLHreflang(hrefs ...string) string {
+	var sb strings.Builder
+	for _, href := range hrefs {
+		sb.WriteString(`<a href="` + href + `" hreflang="pt" lang="pt">flag</a>`)
 	}
 	return sb.String()
 }
@@ -82,9 +97,10 @@ func TestInjectLangSwitcherHrefs_LeavesHTMLUnchangedWhenThereIsNothingToRewrite(
 	}
 }
 
-// Only the language-switcher anchors carry class="lang-flag"; an ordinary link
-// to the same href must not be rewritten.
-func TestInjectLangSwitcherHrefs_OnlyRewritesLangFlagAnchors(t *testing.T) {
+// An ordinary content link to the same href (e.g. a footer link to the PT
+// home) carries neither class="lang-flag" nor an hreflang attribute, and
+// must not be rewritten just because its href happens to match.
+func TestInjectLangSwitcherHrefs_LeavesAnOrdinaryLinkToTheSameHrefAlone(t *testing.T) {
 	html := `<a href="/pt/">ordinary link</a>` + switcherHTML("/pt/")
 
 	got := injectLangSwitcherHrefs(html, hreflangSite(), "about")
@@ -95,6 +111,173 @@ func TestInjectLangSwitcherHrefs_OnlyRewritesLangFlagAnchors(t *testing.T) {
 	if !strings.Contains(got, `class="lang-flag" href="/pt/sobre/"`) {
 		t.Errorf("the lang-flag anchor was not rewritten; got %q", got)
 	}
+}
+
+// This is the real, historical shape: vanessa-sogari-website's switcher
+// anchor has never carried class="lang-flag", only href followed by a
+// non-empty hreflang attribute. The rewrite must recognize this anchor by
+// hreflang alone — no template change required to fix the site.
+func TestInjectLangSwitcherHrefs_RecognizesAnAnchorByHreflangAloneWithNoClass(t *testing.T) {
+	got := injectLangSwitcherHrefs(switcherHTMLHreflang("/pt/"), hreflangSite(), "about")
+
+	if !strings.Contains(got, `href="/pt/sobre/" hreflang="pt" lang="pt"`) {
+		t.Errorf("got %q, want the hreflang-only anchor rewritten to the PT slug", got)
+	}
+}
+
+// Attribute order varies for real across the fleet: ffreis-website-style
+// templates write class before href; vanessa-sogari-website writes href
+// before hreflang. The matching logic inspects the whole opening tag, not
+// an assumed fixed order, so either order must work.
+func TestInjectLangSwitcherHrefs_MatchesRegardlessOfAttributeOrder(t *testing.T) {
+	got := injectLangSwitcherHrefs(`<a href="/pt/" class="lang-flag">flag</a>`, hreflangSite(), "about")
+
+	if !strings.Contains(got, `href="/pt/sobre/" class="lang-flag"`) {
+		t.Errorf("got %q, want the href rewritten even with href before class", got)
+	}
+}
+
+// An hreflang="" attribute present but empty is not a real signal — an
+// anchor with no class and an empty hreflang must be left alone, the same
+// as the plain ordinary-link case above.
+func TestInjectLangSwitcherHrefs_LeavesAnAnchorWithEmptyHreflangAlone(t *testing.T) {
+	html := `<a href="/pt/" hreflang="">flag</a>`
+
+	got := injectLangSwitcherHrefs(html, hreflangSite(), "about")
+
+	if got != html {
+		t.Errorf("an anchor with an empty hreflang attribute was rewritten; got %q", got)
+	}
+}
+
+// ── validateLangSwitcherCoverage ────────────────────────────────────────────
+
+// A page whose markup already carries class="lang-flag" on its non-active
+// anchor (ffreis-website's / flemming-website's / petlook-website's shape)
+// passes.
+func TestValidateLangSwitcherCoverage_PassesWhenAnAnchorCarriesTheLangFlagClass(t *testing.T) {
+	html := switcherHTML("/pt/sobre/")
+
+	if err := validateLangSwitcherCoverage(html, hreflangSite(), "about"); err != nil {
+		t.Errorf("got %v, want no error", err)
+	}
+}
+
+// vanessa-sogari-website's real shape: no class="lang-flag" anywhere, but
+// the anchor carries a non-empty hreflang attribute. This must count as
+// coverage too — hreflang alone is enough for injectLangSwitcherHrefs to
+// have rewritten it.
+func TestValidateLangSwitcherCoverage_PassesWhenAnAnchorCarriesHreflangAloneWithNoClass(t *testing.T) {
+	html := switcherHTMLHreflang("/pt/sobre/")
+
+	if err := validateLangSwitcherCoverage(html, hreflangSite(), "about"); err != nil {
+		t.Errorf("got %v, want no error — hreflang alone is a valid signal", err)
+	}
+}
+
+// A class="lang-flag" on the active <span> alone is NOT coverage: the active
+// entry is never rewritten (see injectLangSwitcherHrefs's own active skip),
+// and a <span> cannot carry an href in the first place. Coverage means some
+// <a> exists that the rewrite can actually act on — scanning only <a> tags
+// is deliberate, not an oversight.
+func TestValidateLangSwitcherCoverage_FailsWhenOnlyASpanCarriesTheClassAndNoAnchorExists(t *testing.T) {
+	html := `<span class="lang-flag lang-flag-active">flag</span>`
+
+	if err := validateLangSwitcherCoverage(html, hreflangSite(), "about"); err == nil {
+		t.Error("expected an error; there is no <a> at all for the rewrite to act on")
+	}
+}
+
+// This is the exact historical bug: lang_links is genuinely configured (real
+// slug maps, real hrefs) but the template's switcher anchor carries neither
+// class="lang-flag" NOR an hreflang attribute — an aria-current span and a
+// plain anchor, matching no recognized signal at all.
+func TestValidateLangSwitcherCoverage_FailsWhenLangLinksIsConfiguredButNoAnchorIsRecognized(t *testing.T) {
+	html := `<span aria-current="true">BR</span><a href="/en/">US</a>`
+
+	err := validateLangSwitcherCoverage(html, hreflangSite(), "about")
+	if err == nil {
+		t.Fatal("expected an error when lang_links is configured but no recognizable anchor exists")
+	}
+	if !strings.Contains(err.Error(), "language switcher not wired") {
+		t.Errorf("err = %v, want it to name the missing wiring", err)
+	}
+	if !strings.Contains(err.Error(), `"about"`) {
+		t.Errorf("err = %v, want it to name the page", err)
+	}
+}
+
+// A near-miss class name (e.g. a typo, or an unrelated class that happens to
+// share the prefix) must not be mistaken for real coverage, and nor must an
+// hreflang attribute that is present but empty.
+func TestValidateLangSwitcherCoverage_FailsOnNearMissSignals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		html string
+	}{
+		{"near-miss class name", `<a class="lang-flags" href="/en/">US</a>`},
+		{"empty hreflang attribute", `<a href="/en/" hreflang="">US</a>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateLangSwitcherCoverage(tc.html, hreflangSite(), "about"); err == nil {
+				t.Errorf("expected an error; %q is not a real signal", tc.name)
+			}
+		})
+	}
+}
+
+// Every other case the compiler ships: no ui section, no nav section, no
+// lang_links, or lang_links present but empty. None of these mean the site
+// configures a language switcher, so the check must never fire no matter
+// what the markup looks like.
+func TestValidateLangSwitcherCoverage_PassesWhenLangLinksIsNotConfiguredRegardlessOfMarkup(t *testing.T) {
+	html := `<span aria-current="true">BR</span><a href="/en/">US</a>` // no recognized signal anywhere
+
+	for _, tc := range []struct {
+		name     string
+		siteData map[string]any
+	}{
+		{"no site data at all", map[string]any{}},
+		{"no ui section", map[string]any{}},
+		{"no nav section", map[string]any{"ui": map[string]any{}}},
+		{"no lang_links key", map[string]any{"ui": map[string]any{"nav": map[string]any{}}}},
+		{"lang_links is not a list", map[string]any{"ui": map[string]any{"nav": map[string]any{"lang_links": "pt"}}}},
+		{"lang_links is an empty list", map[string]any{"ui": map[string]any{"nav": map[string]any{"lang_links": []any{}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateLangSwitcherCoverage(html, tc.siteData, "about"); err != nil {
+				t.Errorf("got %v, want no error — this site does not configure lang_links", err)
+			}
+		})
+	}
+}
+
+// End-to-end through the real pipeline: render with injectLangSwitcherHrefs
+// first (as buildcmd.go does), then validate the result. Confirms the two
+// functions actually agree on what counts, not just that each passes its own
+// fixtures in isolation — for both recognized signals.
+func TestValidateLangSwitcherCoverage_AgreesWithInjectLangSwitcherHrefsOnWhatIsConfigured(t *testing.T) {
+	t.Run("with the lang-flag class, the real pipeline passes", func(t *testing.T) {
+		html := injectLangSwitcherHrefs(switcherHTML("/pt/"), hreflangSite(), "about")
+		if err := validateLangSwitcherCoverage(html, hreflangSite(), "about"); err != nil {
+			t.Errorf("got %v, want no error", err)
+		}
+	})
+
+	t.Run("with hreflang alone, the real pipeline also passes", func(t *testing.T) {
+		html := injectLangSwitcherHrefs(switcherHTMLHreflang("/pt/"), hreflangSite(), "about")
+		if err := validateLangSwitcherCoverage(html, hreflangSite(), "about"); err != nil {
+			t.Errorf("got %v, want no error", err)
+		}
+	})
+
+	t.Run("with neither signal, the real pipeline fails loudly", func(t *testing.T) {
+		html := `<span aria-current="true">BR</span><a href="/en/">US</a>`
+		html = injectLangSwitcherHrefs(html, hreflangSite(), "about") // no-op: nothing is recognized
+		if err := validateLangSwitcherCoverage(html, hreflangSite(), "about"); err == nil {
+			t.Error("expected an error; injectLangSwitcherHrefs had nothing to rewrite")
+		}
+	})
 }
 
 // ── writeRedirectStub ───────────────────────────────────────────────────────

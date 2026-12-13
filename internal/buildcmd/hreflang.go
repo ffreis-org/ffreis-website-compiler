@@ -100,15 +100,61 @@ func appendXDefaultLink(ctx xDefaultLinkContext) {
 	}
 }
 
-// injectLangSwitcherHrefs replaces the static root href on each non-active
-// lang-flag anchor with a per-page href pointing to the parallel page in the
-// sibling language. It reads slug_map from each lang_links entry to translate
-// the page key to the sibling language's slug.
-func injectLangSwitcherHrefs(html string, siteData map[string]any, pageName string) string {
+// extractLangLinks returns the ui.nav.lang_links entries from site data, or
+// nil if the site does not configure a language switcher at all. Shared by
+// injectLangSwitcherHrefs, buildLangLinksSlugMap and
+// langSwitcherFeatureInPlay so all three agree on what "configured" means.
+func extractLangLinks(siteData map[string]any) []any {
 	ui, _ := siteData["ui"].(map[string]any)
 	nav, _ := ui["nav"].(map[string]any)
 	langLinks, _ := nav["lang_links"].([]any)
-	for _, item := range langLinks {
+	return langLinks
+}
+
+// langSwitcherFeatureInPlay reports whether this site actually configures a
+// language switcher: ui.nav.lang_links in site data is a non-empty list. A
+// single-language site, or any site not using this feature, has none —
+// validateLangSwitcherCoverage (see below) must never fire for it.
+func langSwitcherFeatureInPlay(siteData map[string]any) bool {
+	return len(extractLangLinks(siteData)) > 0
+}
+
+// anchorTagRE matches one complete <a ...> opening tag, attributes included,
+// so a tag's full attribute set can be inspected regardless of the order
+// those attributes appear in — real templates across the fleet disagree on
+// this order. ffreis-website, flemming-website and petlook-website all
+// write `<a class="lang-flag" href="...">`; vanessa-sogari-website writes
+// `<a href="..." hreflang="...">` (class comes first on three sites, href
+// comes first on the fourth).
+var anchorTagRE = regexp.MustCompile(`<a\b[^>]*>`)
+
+// nonEmptyHreflangAttrRE matches a non-empty hreflang="..." attribute.
+var nonEmptyHreflangAttrRE = regexp.MustCompile(`hreflang="[^"]+"`)
+
+// isLangSwitcherAnchor reports whether the full text of an <a> opening tag
+// identifies it as a language-switcher link eligible for the per-page href
+// rewrite below: either the fleet's conventional class="lang-flag"
+// (ffreis-website, flemming-website, petlook-website), or a non-empty
+// hreflang attribute (vanessa-sogari-website, which carries hreflang on this
+// anchor but was never given the class).
+//
+// hreflang is the standards-based signal
+// (https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/hreflang)
+// a cross-language link is already supposed to carry for SEO regardless of
+// this feature, which is exactly why preferring it over an invented class
+// lets vanessa-sogari-website's existing markup work unmodified. The class
+// check stays so the three sites already keying off it never regress.
+func isLangSwitcherAnchor(tag string) bool {
+	return strings.Contains(tag, `class="lang-flag"`) || nonEmptyHreflangAttrRE.MatchString(tag)
+}
+
+// injectLangSwitcherHrefs replaces the static root href on each non-active
+// language-switcher anchor (see isLangSwitcherAnchor) with a per-page href
+// pointing to the parallel page in the sibling language. It reads slug_map
+// from each lang_links entry to translate the page key to the sibling
+// language's slug.
+func injectLangSwitcherHrefs(html string, siteData map[string]any, pageName string) string {
+	for _, item := range extractLangLinks(siteData) {
 		link, _ := item.(map[string]any)
 		if active, _ := link["active"].(bool); active {
 			continue
@@ -130,10 +176,63 @@ func injectLangSwitcherHrefs(html string, siteData map[string]any, pageName stri
 		} else {
 			newHref = base + "/" + siblingSlug + "/"
 		}
-		re := regexp.MustCompile(`class="lang-flag" href="` + regexp.QuoteMeta(oldHref) + `"`)
-		html = re.ReplaceAllString(html, `class="lang-flag" href="`+newHref+`"`)
+
+		oldHrefAttr := `href="` + oldHref + `"`
+		hrefAttrRE := regexp.MustCompile(`href="` + regexp.QuoteMeta(oldHref) + `"`)
+		newHrefAttr := `href="` + newHref + `"`
+		html = anchorTagRE.ReplaceAllStringFunc(html, func(tag string) string {
+			// An ordinary content link may legitimately point at the same
+			// href as the switcher (e.g. a footer link to the PT home) —
+			// only rewrite a tag that is BOTH pointed at this exact href AND
+			// recognizable as the switcher's own anchor.
+			if !strings.Contains(tag, oldHrefAttr) || !isLangSwitcherAnchor(tag) {
+				return tag
+			}
+			return hrefAttrRE.ReplaceAllString(tag, newHrefAttr)
+		})
 	}
 	return html
+}
+
+// validateLangSwitcherCoverage catches a site that configures a language
+// switcher (ui.nav.lang_links in site data) but whose rendered markup has no
+// <a> that injectLangSwitcherHrefs (above) recognizes at all — neither
+// class="lang-flag" nor a non-empty hreflang attribute on any anchor.
+// Without one of those two signals, the switcher silently falls back to the
+// sibling language's root on every single page, even though the site has
+// real lang_links data and correctly computed per-page hreflang alternates:
+// nothing else about the build signals that the markup never opted in to the
+// mechanism.
+//
+// This only checks that a qualifying anchor exists somewhere in the
+// rendered page — not that injectLangSwitcherHrefs rewrote the href to the
+// "right" value. That logic is already covered by this file's own unit
+// tests (see langswitcher_test.go); this check's job is strictly to catch a
+// page whose markup never wired up the mechanism at all, a markup-authoring
+// mistake rather than a bug in the rewrite itself.
+//
+// Call this after injectLangSwitcherHrefs has run, so the check sees the
+// final, already-rewritten markup.
+//
+// Reuses the exact same "is this feature in play" determination as
+// injectLangSwitcherHrefs itself (via langSwitcherFeatureInPlay / the shared
+// extractLangLinks), and the exact same isLangSwitcherAnchor used to decide
+// what qualifies, so a single-language site, or any site not using this
+// feature at all, never trips it, and this check can never disagree with
+// what the rewrite itself just did.
+func validateLangSwitcherCoverage(html string, siteData map[string]any, pageName string) error {
+	if !langSwitcherFeatureInPlay(siteData) {
+		return nil
+	}
+	for _, tag := range anchorTagRE.FindAllString(html, -1) {
+		if isLangSwitcherAnchor(tag) {
+			return nil
+		}
+	}
+	return fmt.Errorf(
+		`language switcher not wired: this site configures lang_links but %q's rendered markup has no <a> that injectLangSwitcherHrefs recognizes as a language-switcher link — it needs either class="lang-flag" on the anchor (see ffreis-website's nav.gohtml) or a non-empty hreflang attribute (see vanessa-sogari-website's, e.g. <a href="..." hreflang="pt">); without one of these the switcher silently falls back to the sibling language's root on every page`,
+		pageName,
+	)
 }
 
 func buildAlternateURL(baseURL, langPath, slug string) string {
@@ -146,11 +245,8 @@ func buildAlternateURL(baseURL, langPath, slug string) string {
 // buildLangLinksSlugMap builds a lookup table hreflang → (pageName → slug)
 // from the ui.nav.lang_links entries in site data.
 func buildLangLinksSlugMap(siteData map[string]any) map[string]map[string]string {
-	ui, _ := siteData["ui"].(map[string]any)
-	nav, _ := ui["nav"].(map[string]any)
-	langLinks, _ := nav["lang_links"].([]any)
 	result := make(map[string]map[string]string)
-	for _, item := range langLinks {
+	for _, item := range extractLangLinks(siteData) {
 		link, _ := item.(map[string]any)
 		lang, _ := link["lang"].(string)
 		if lang == "" {
