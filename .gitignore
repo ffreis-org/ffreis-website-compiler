@@ -54,3 +54,9 @@ scripts/bootstrap_lefthook.sh
 
 # Static analysis / scanner artifacts
 .scannerwork/
+
+# Local build/tool artifacts
+.bin/
+
+# modelctl run artifacts (raw worker replies); regenerable, never committed
+.modelctl/

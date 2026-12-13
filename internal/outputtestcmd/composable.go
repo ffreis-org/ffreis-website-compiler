@@ -7,8 +7,9 @@ import (
 	gopath "path"
 	"strings"
 
+	"github.com/ffreis-org/ffreis-seo-core/pkg/outputcheck"
+
 	"ffreis-website-compiler/internal/linkcheck"
-	"ffreis-website-compiler/internal/outputcheck"
 )
 
 // ruleSpec is the composable form of a manifest entry: a selector plus the
@@ -138,6 +139,7 @@ func loadTargets(outRoot, lang string) ([]outputcheck.Target, error) {
 			Route: route,
 			Lang:  lang,
 			HTML:  string(content),
+			Root:  outRoot,
 		})
 		return nil
 	})
@@ -166,7 +168,27 @@ func registry(outRoot string) *outputcheck.Registry {
 				}
 			}
 		}
-		return linkIntegrity{outRoot: outRoot, basePath: basePath, siblings: siblings}, nil
+		var runtimePrefixes []string
+		if raw, ok := config["runtime_prefixes"].([]any); ok {
+			for _, item := range raw {
+				if value, ok := item.(string); ok {
+					runtimePrefixes = append(runtimePrefixes, value)
+				}
+			}
+		}
+		var passthroughFiles []string
+		if raw, ok := config["passthrough_files"].([]any); ok {
+			for _, item := range raw {
+				if value, ok := item.(string); ok {
+					passthroughFiles = append(passthroughFiles, value)
+				}
+			}
+		}
+		return linkIntegrity{
+			outRoot: outRoot, basePath: basePath,
+			siblings: siblings, runtimePrefixes: runtimePrefixes,
+			passthroughFiles: passthroughFiles,
+		}, nil
 	})
 	return reg
 }
@@ -176,15 +198,17 @@ func registry(outRoot string) *outputcheck.Registry {
 // handles clean URLs, non-navigational schemes and cross-deployment sibling
 // prefixes, and a second implementation would drift from it.
 type linkIntegrity struct {
-	outRoot  string
-	basePath string
-	siblings []string
+	outRoot          string
+	basePath         string
+	siblings         []string
+	runtimePrefixes  []string
+	passthroughFiles []string
 }
 
 func (linkIntegrity) Name() string { return "link_integrity" }
 
 func (l linkIntegrity) CheckAll(_ []outputcheck.Target) []outputcheck.Finding {
-	result, err := linkcheck.Validate(l.outRoot, l.basePath, l.siblings)
+	result, err := linkcheck.Validate(l.outRoot, l.basePath, l.siblings, l.runtimePrefixes, l.passthroughFiles)
 	if err != nil {
 		return []outputcheck.Finding{{
 			Rule: "link_integrity", Check: "link_integrity",

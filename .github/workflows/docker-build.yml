@@ -24,19 +24,65 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Caller-side top-level block. Every reusable workflow in this fleet
+# declares one, and ffreis-workflows-container#71 found its absence on the
+# CALLER was half of why this call would not compile.
+permissions:
+  contents: read
+  actions: read
+  packages: write
+
 jobs:
   docker:
     permissions:
       contents: read
+      # Required by the callee's own job-level block (harden-runner needs
+      # it). A reusable workflow's job cannot request a permission the
+      # CALLER did not grant: the run is rejected at compile time with zero
+      # jobs and no annotation, surfacing only as "this run likely failed
+      # because of a workflow file issue".
+      #
+      # The callee had the mirror-image of this bug -- its job named
+      # `actions: read` while its own workflow-level block omitted it, which
+      # a job may narrow but never widen -- so granting it here was
+      # necessary but not sufficient (ffreis-workflows-container#76).
+      #
+      # Nor was that the last cause. The callee also declared its own
+      # `concurrency:` as `${{ github.workflow }}-${{ github.ref }}`, and
+      # `github.workflow` inside a CALLED workflow resolves to the CALLER's
+      # name -- so it computed the identical group to the block above, with
+      # cancel-in-progress, and was rejected at compile time. Removed in
+      # ffreis-workflows-container#77; the pin below is that merge commit.
+      # Keep this file's own concurrency block: concurrency belongs to the
+      # caller, which is the only side that knows its own identity.
+      actions: read
       packages: write
-    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@9de70bedfbb3de1cb0dfb5a4943b44c9fcf81042
+    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@26c56b89acf37eb6531ac3ec472cb8a4b751a922
     with:
       image: "website-compiler-cli"
       containerfile: "containers/Dockerfile.cli"
       context: "."
       skip-if-missing: true
       push: false
+      # GOPRIVATE matches the `goprivate:` input every other workflow in
+      # this repo passes. It keeps the private org path off the public
+      # module proxy and sum db; go.sum still pins the hashes, so dropping
+      # the sum db costs no verification here.
       build-args: |-
         BUILDER_IMAGE=${{ vars.WEBSITE_COMPILER_BUILDER_IMAGE || 'golang:1.25.8-bookworm' }}
         RUNTIME_IMAGE=${{ vars.WEBSITE_COMPILER_RUNTIME_IMAGE || 'debian:bookworm-slim' }}
-    secrets: inherit
+        GOPRIVATE=github.com/ffreis-org/*
+    # Named explicitly rather than `secrets: inherit`. `inherit` forwards the
+    # caller's secrets BY NAME, and no secret named GIT_AUTH_TOKEN exists on
+    # this repo -- so the callee received an empty string, passed no
+    # --secret to the build, and the Containerfile's `[ -s ... ]` guard
+    # silently fell through to an unauthenticated `go build`. That failed on
+    # the private ffreis-seo-core dep with "could not read Username", which
+    # reads like missing wiring rather than an empty secret.
+    #
+    # _ORG, not the bare FLEET_READ_TOKEN: these are fine-grained PATs bound
+    # to exactly one resource owner, and ffreis-seo-core lives in the
+    # ffreis-org org. The bare alias still points at the FelipeFuhr-account
+    # variant from before this repo was transferred. See PR #186.
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}

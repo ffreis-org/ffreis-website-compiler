@@ -54,6 +54,42 @@ func TestParseBuildOptions_ContentSourceGuard(t *testing.T) {
 	})
 }
 
+func TestDisableSectionsHelpText_ListsEverySectionTableName(t *testing.T) {
+	help := disableSectionsHelpText()
+	for _, name := range sectionNames() {
+		if !strings.Contains(help, name) {
+			t.Errorf("disable-sections help text missing section %q: %s", name, help)
+		}
+	}
+}
+
+func TestParseBuildOptions_RecaptchaSiteKey(t *testing.T) {
+	t.Parallel()
+
+	t.Run("defaults to empty so the site-data value stands", func(t *testing.T) {
+		opts, err := parseBuildOptions([]string{"-website-root", "site"})
+		if err != nil {
+			t.Fatalf("parseBuildOptions() error = %v", err)
+		}
+		if opts.recaptchaSiteKey != "" {
+			t.Fatalf("recaptchaSiteKey = %q, want empty by default", opts.recaptchaSiteKey)
+		}
+	})
+
+	t.Run("captures the flag value", func(t *testing.T) {
+		opts, err := parseBuildOptions([]string{
+			"-website-root", "site",
+			"-recaptcha-site-key", "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI",
+		})
+		if err != nil {
+			t.Fatalf("parseBuildOptions() error = %v", err)
+		}
+		if opts.recaptchaSiteKey != "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI" {
+			t.Fatalf("recaptchaSiteKey = %q, want the flag value", opts.recaptchaSiteKey)
+		}
+	})
+}
+
 func TestParseBuildOptions_OutputTests(t *testing.T) {
 	t.Parallel()
 	opts, err := parseBuildOptions([]string{

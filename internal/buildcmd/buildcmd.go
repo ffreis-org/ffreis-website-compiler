@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/ffreis-org/ffreis-seo-core/pkg/sitemap"
 
 	"ffreis-website-compiler/internal/assetusage"
 	"ffreis-website-compiler/internal/courses"
@@ -18,7 +21,6 @@ import (
 	"ffreis-website-compiler/internal/posts"
 	"ffreis-website-compiler/internal/projects"
 	"ffreis-website-compiler/internal/sitegen"
-	"ffreis-website-compiler/internal/sitemap"
 )
 
 const (
@@ -53,6 +55,7 @@ var (
 	imgTagRE        = regexp.MustCompile(`(?is)<img\s+[^>]*src=["']([^"']+)["'][^>]*>`)
 	iconTagRE       = regexp.MustCompile(`(?is)<link\s+[^>]*rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["'][^>]*>`)
 	manifestTagRE   = regexp.MustCompile(`(?is)<link\s+[^>]*rel=["']manifest["'][^>]*href=["']([^"']+)["'][^>]*>`)
+	styleTagRE      = regexp.MustCompile(`(?is)<style([^>]*)>(.*?)</style>`)
 	cssURLRE        = regexp.MustCompile(`url\(\s*['"]?([^'"\)]+)['"]?\s*\)`)
 	cssImportRE     = regexp.MustCompile(`(?is)@import\s+(?:url\(\s*)?['"]?([^'"\)\s;]+)['"]?\s*\)?([^;]*);`)
 	xmlProcInstRE   = regexp.MustCompile(`(?i)<\?xml\b[^?]*\?>`)
@@ -68,6 +71,18 @@ var (
 
 	// headEndRE matches </head> for position-based CSS loading split.
 	headEndRE = regexp.MustCompile(`(?i)</head>`)
+
+	// scriptDeferOrAsyncRE detects a bare boolean `defer`/`async` attribute
+	// (getTagAttr can't: it only matches `attr="value"` shapes) preceded by
+	// whitespace so it can't false-match "defer"/"async" appearing inside a
+	// quoted attribute value (e.g. a src like "/defer/x.js" is not preceded
+	// by whitespace at that position).
+	scriptDeferOrAsyncRE = regexp.MustCompile(`(?i)\s(?:defer|async)\b`)
+
+	// whitespaceOnlyLineRE matches a line consisting only of spaces and tabs,
+	// without consuming its newline — so replacing with "" empties the line
+	// rather than deleting it, keeping every other line's number intact.
+	whitespaceOnlyLineRE = regexp.MustCompile(`(?m)^[ \t]+$`)
 
 	// baseHrefTagRE extracts the href value from a <base href="..."> tag.
 	baseHrefTagRE = regexp.MustCompile(`(?is)<base\s+[^>]*href=["']([^"']+)["'][^>]*>`)
@@ -85,7 +100,7 @@ type optionalContent struct {
 	posts           []posts.Post
 	projects        []projects.Project
 	courses         []courses.Course
-	listings        []listings.Listing
+	listings        []map[string]any
 	postTemplate    *sitegen.PageTemplate
 	blogTemplate    *sitegen.PageTemplate
 	courseTemplate  *sitegen.PageTemplate // the internal "course" landing template
@@ -166,7 +181,17 @@ func Run(args []string, logger *slog.Logger) error {
 	// Merge explicitly declared siblings (from -sibling-base-paths flag) with
 	// any auto-detected ones from ui.nav.lang_links in the site data.
 	siblingBasePaths := append(opts.siblingBasePaths, resolveSiblingBasePaths(siteDataResult.Data)...)
-	if err := linkcheck.ValidateAndReport(opts.outDir, opts.basePath, siblingBasePaths); err != nil {
+	// runtimePrefixes names paths the deployment serves from a non-static
+	// origin (an API behind the same distribution), for which no file is ever
+	// compiled. Declared in site data so the site that owns the links owns the
+	// exemption, and mergeable from the flag for a caller that knows better.
+	runtimePrefixes := append(opts.runtimePrefixes, resolveRuntimePrefixes(siteDataResult.Data)...)
+	// opts.passthroughFiles is the same list -passthrough-files copied
+	// verbatim into opts.outDir, so a template that links to one with a real
+	// <a href> (a downloadable PDF, say) does not fail here despite the file
+	// genuinely existing — see internal/linkcheck's doc comment for why
+	// collectReachable alone can't already know this.
+	if err := linkcheck.ValidateAndReport(opts.outDir, opts.basePath, siblingBasePaths, runtimePrefixes, opts.passthroughFiles); err != nil {
 		return fmt.Errorf("link validation: %w", err)
 	}
 	logger.Info("internal link check passed", "out_dir", opts.outDir)
@@ -202,6 +227,14 @@ func prepareBuild(args []string, logger *slog.Logger) (opts buildOptions, assets
 		return
 	}
 
+	if opts.cssPrune.enabled {
+		safelistPath := resolveCSSSafelistPath(opts.cssSafelistPath, templatesDir)
+		opts.cssPrune.safelist, err = loadCSSSafelist(safelistPath)
+		if err != nil {
+			return
+		}
+	}
+
 	logBuildStart(logger, opts, assetsDir, templatesDir)
 
 	if err = validateBuildDirs(assetsDir, templatesDir); err != nil {
@@ -228,6 +261,11 @@ func loadOptionalContent(opts buildOptions, siteData map[string]any) (*optionalC
 	// Templates + filterInternalPages + the sitemap read these via sectionEnabled.
 	injectSectionFlags(siteData, opts.disabledSections)
 
+	// Same post-validation window, same reason: -recaptcha-site-key replaces the
+	// merged recaptcha_site_key scalar, which the strict layer merge would reject
+	// if it were expressed as an extra site-data layer instead.
+	injectRecaptchaSiteKey(siteData, opts.recaptchaSiteKey)
+
 	// A disabled section (sections.<name>: false) loads no content, so no
 	// listing/detail pages, RSS, or home carousel are produced for it. Combined
 	// with filterInternalPages dropping its base page, the section is fully absent.
@@ -236,8 +274,8 @@ func loadOptionalContent(opts buildOptions, siteData map[string]any) (*optionalC
 		if err != nil {
 			return nil, fmt.Errorf("loading blog posts: %w", err)
 		}
-		if err := posts.CopyPostImages(loaded, opts.outDir); err != nil {
-			return nil, fmt.Errorf("copying post images: %w", err)
+		if err := posts.CopyPostMedia(loaded, opts.outDir); err != nil {
+			return nil, fmt.Errorf("copying post media: %w", err)
 		}
 		content.posts = loaded
 		injectPostsBlogList(siteData, loaded, opts.itemsPerPage)
@@ -416,9 +454,24 @@ func maybeWriteCourseListings(logger *slog.Logger, opts buildOptions, pages []si
 func writePages(logger *slog.Logger, opts buildOptions, pages []sitegen.PageTemplate, assetsDir string, siteData map[string]any, renderedPages map[string]string, mirrorer *externalAssetMirrorer) error {
 	allToCopy := make(map[string]string) // hashedRelPath → originalRelPath
 
+	// Slugs of every page resolvePageTarget keeps at its flat `<slug>.html`
+	// rather than promoting to `<slug>/index.html` -- a `fragment: true`
+	// page, by that function's own condition. normaliseCleanURLHrefs needs
+	// this to know an href pointing at one of THESE slugs is not stale: the
+	// target really is still served with its .html extension, so stripping
+	// it (correct for every directory-index page) would point the link at
+	// a URL nothing serves. See cleanurlhrefs.go.
+	flatPageSlugs := make(map[string]bool, len(pages))
+	for _, p := range pages {
+		if sitegen.IsPageFragment(siteData, p.Name) {
+			flatPageSlugs[resolvePageSlug(siteData, p.Name)] = true
+		}
+	}
+
 	for _, page := range pages {
 		slug := resolvePageSlug(siteData, page.Name)
-		target, err := resolvePageTarget(opts.outDir, slug, opts.cleanURLs)
+		isFragment := sitegen.IsPageFragment(siteData, page.Name)
+		target, err := resolvePageTarget(opts.outDir, slug, isFragment)
 		if err != nil {
 			return err
 		}
@@ -426,19 +479,42 @@ func writePages(logger *slog.Logger, opts buildOptions, pages []sitegen.PageTemp
 		// applyPositionBasedTransforms is about to inline into <svg> (icons
 		// under svgInlineSizeLimit lose their <img> tag entirely).
 		validateImageAltText(logger, page.Name, renderedPages[page.Name])
-		htmlOut, pageCopy, err := transformPage(renderedPages[page.Name], opts, assetsDir, mirrorer)
+		htmlOut, pageCopy, err := transformPage(renderedPages[page.Name], opts, assetsDir, page.Name, flatPageSlugs, mirrorer)
 		if err != nil {
 			return fmt.Errorf("transforming %s: %w", target, err)
 		}
+		// A directory-index page sits one level deeper than the flat file it
+		// replaced, so relative asset URLs would resolve into the page's own
+		// directory. <base href> restores the old resolution; injected before the
+		// validator below, which it satisfies by construction.
+		//
+		// A `fragment: true` page is skipped instead: most have no <head> at
+		// all (injectBaseHref's own guard already handles those), but an
+		// admin-console page has a REAL <head> while still being kept flat by
+		// resolvePageTarget above — injectBaseHref's guard cannot see that,
+		// so it would inject a base href for a directory this page is never
+		// served at. A flat file needs none: its relative references already
+		// resolve correctly, exactly as they did before clean URLs existed.
+		if !isFragment {
+			htmlOut = injectBaseHref(htmlOut, opts.basePath, slug)
+		}
+
 		if err := validatePageBaseHref(htmlOut, opts.basePath, slug, page.Name); err != nil {
 			return err
 		}
 		if err := validateRenderedPageStructure(page.Name, htmlOut); err != nil {
 			return err
 		}
-		htmlOut = injectHreflangAlternates(htmlOut, siteData, page.Name, opts.cleanURLs)
-		htmlOut = injectLangSwitcherHrefs(htmlOut, siteData, page.Name, opts.cleanURLs)
+		htmlOut, socialImageCopy, err := injectSocialImage(htmlOut, siteData, assetsDir, opts.basePath)
+		if err != nil {
+			return fmt.Errorf("injecting social image for %s: %w", target, err)
+		}
+		htmlOut = injectHreflangAlternates(htmlOut, siteData, page.Name)
+		htmlOut = injectLangSwitcherHrefs(htmlOut, siteData, page.Name)
 		for k, v := range pageCopy {
+			allToCopy[k] = v
+		}
+		for k, v := range socialImageCopy {
 			allToCopy[k] = v
 		}
 		if err := os.WriteFile(target, []byte(htmlOut), 0o644); err != nil { //nolint:gosec
@@ -446,6 +522,18 @@ func writePages(logger *slog.Logger, opts buildOptions, pages []sitegen.PageTemp
 		}
 		logger.Info("generated page", "page", page.Name, "target", target)
 		fmt.Fprintln(os.Stdout, target)
+	}
+
+	// Manifest icons are fingerprinted here (rather than in maybeCopyAssets,
+	// which runs before siteData/basePath are known) so the rewrite can prepend
+	// basePath to root-absolute icon refs exactly like fingerprintLocalAssets
+	// does for HTML, and so the resulting toCopy entries are covered by the same
+	// writeHashedAssets pass below. Gated the same way maybeCopyAssets is: no
+	// static assets at all means no manifest processing either.
+	if opts.copyAssets && !opts.inlineAssets {
+		if err := writeManifestFiles(assetsDir, opts.outDir, opts.basePath, allToCopy, logger); err != nil {
+			return fmt.Errorf("writing manifest files: %w", err)
+		}
 	}
 
 	return writeHashedAssets(opts.outDir, assetsDir, allToCopy)
@@ -469,15 +557,38 @@ func writeHashedAssets(outDir, assetsDir string, assets map[string]string) error
 	return nil
 }
 
-func resolvePageTarget(outDir, pageName string, cleanURLs bool) (string, error) {
-	if cleanURLs && pageName != "index" {
-		dir := filepath.Join(outDir, pageName)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return "", fmt.Errorf("creating directory for %s: %w", pageName, err)
-		}
-		return filepath.Join(dir, "index.html"), nil
+// resolvePageTarget returns the file a page is written to. Every page except the
+// index becomes `<name>/index.html`, so it is served extension-free.
+//
+// This used to be conditional on a -clean-urls flag defaulting to OFF, which made
+// flat `<name>.html` output the compiler's default while the deployer passed the
+// flag for every site — so a local `make build` and the deployed artefact had
+// different URL shapes, and one site carried a permanent `clean_urls: false`
+// opt-out. There is now no alternative to remove the divergence from: see
+// cleanurlhrefs.go for the transform that made the flat form unnecessary, and the
+// `no-html-extension-urls` convention rule that keeps it from coming back.
+//
+// The index page stays at `<dir>/index.html` because that IS its extension-free
+// form — the directory is the URL.
+//
+// A FRAGMENT page also stays flat, and that exception is load-bearing rather
+// than cosmetic. A fragment (`pages.<name>.fragment: true`) is not a navigable
+// page: it is an HTML snippet fetched by the site's own JS at a literal URL —
+// ffreis-forma's account pages carry
+// `data-signed-in-fragment="fragment-account-billing.html"` and `fetch()` that
+// string. Moving it to `fragment-account-billing/index.html` 404s the fetch,
+// silently, with no link for linkcheck to catch because the URL lives in a JS
+// attribute. Nothing about a fragment benefits from an extension-free URL: it is
+// never in the address bar, never in a sitemap, and never crawled.
+func resolvePageTarget(outDir, pageName string, isFragment bool) (string, error) {
+	if pageName == "index" || isFragment {
+		return filepath.Join(outDir, pageName+".html"), nil
 	}
-	return filepath.Join(outDir, pageName+".html"), nil
+	dir := filepath.Join(outDir, pageName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("creating directory for %s: %w", pageName, err)
+	}
+	return filepath.Join(dir, "index.html"), nil
 }
 
 // validatePageBaseHref checks that the <base href> in the rendered HTML matches
@@ -584,7 +695,7 @@ func maybeGenerateSitemap(logger *slog.Logger, opts buildOptions, templatesDir s
 	if baseURL == "" {
 		return nil
 	}
-	if err := generateSitemapFromPages(baseURL, templatesDir, pages, opts.outDir, opts.cleanURLs, extraURLs); err != nil {
+	if err := generateSitemapFromPages(baseURL, templatesDir, pages, opts.outDir, extraURLs); err != nil {
 		return err
 	}
 	logger.Info("generated sitemap from pages", "base_url", baseURL, "target", filepath.Join(opts.outDir, sitemapXML))
@@ -608,23 +719,6 @@ func resolveSitemapConfigPath(websiteRoot, flagPath string) (string, error) {
 	return "", nil
 }
 
-// sectionForPath maps a URL path to the content section that gates it, or ""
-// when the path is not section-gated. Segment-based so it matches whether or not
-// the path carries a language base prefix: "/blog/", "/pt/blog/", "/blog/x/" → blog.
-func sectionForPath(path string) string {
-	for _, seg := range strings.Split(strings.Trim(path, "/"), "/") {
-		switch seg {
-		case "blog":
-			return "blog"
-		case "projects":
-			return "projects"
-		case "courses":
-			return "courses"
-		}
-	}
-	return ""
-}
-
 // validateAssetUsage checks that every local CSS/JS asset is referenced by a
 // rendered page. Disabling a section legitimately orphans its assets (e.g.
 // carousel.js once every carousel is hidden), so when sections are disabled an
@@ -635,13 +729,49 @@ func validateAssetUsage(logger *slog.Logger, opts buildOptions, assetsDir string
 	if err == nil {
 		return nil
 	}
+
+	if len(opts.assetsIgnore) > 0 {
+		var ignoredCSS, ignoredJS []string
+		result.UnusedCSS, ignoredCSS = partitionIgnoredAssets(result.UnusedCSS, opts.assetsIgnore)
+		result.UnusedJS, ignoredJS = partitionIgnoredAssets(result.UnusedJS, opts.assetsIgnore)
+		for _, a := range append(ignoredCSS, ignoredJS...) {
+			logger.Info("unused asset exempted by -assets-ignore", "asset", a)
+		}
+	}
+	if len(result.UnusedCSS) == 0 && len(result.UnusedJS) == 0 && len(result.MissingRef) == 0 {
+		return nil
+	}
+
 	if len(opts.disabledSections) > 0 && len(result.MissingRef) == 0 {
 		for _, a := range append(result.UnusedCSS, result.UnusedJS...) {
 			logger.Warn("unused asset tolerated because a content section is disabled", "asset", a)
 		}
 		return nil
 	}
-	return fmt.Errorf("validating local css/js asset usage: %w", err)
+	return fmt.Errorf("validating local css/js asset usage: %w", assetusage.FormatIssues(result))
+}
+
+// partitionIgnoredAssets splits relPaths into (kept, ignored) by matching
+// each against patterns — glob syntax (path.Match), e.g. "js/examples/*.js".
+// A malformed pattern matches nothing rather than erroring, since this runs
+// after Validate has already decided the build would otherwise fail; a typo
+// in -assets-ignore should surface as "still unused", not a crash.
+func partitionIgnoredAssets(relPaths, patterns []string) (kept, ignored []string) {
+	for _, p := range relPaths {
+		matched := false
+		for _, pattern := range patterns {
+			if ok, _ := path.Match(pattern, p); ok {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			ignored = append(ignored, p)
+		} else {
+			kept = append(kept, p)
+		}
+	}
+	return kept, ignored
 }
 
 // injectSectionFlags writes sections.<name>: false into siteData for each
@@ -658,12 +788,31 @@ func injectSectionFlags(siteData map[string]any, disabled []string) {
 	siteData["sections"] = sections
 }
 
+// injectRecaptchaSiteKey overwrites siteData["recaptcha_site_key"] with key so a
+// deployment can supply its own reCAPTCHA site key — Google's always-passing test
+// key on dev, say — instead of the one its data repo carries. An empty key is a
+// no-op, leaving the site-data value in place.
+//
+// Like injectSectionFlags this runs after contract validation, and that is what
+// makes the override possible at all: the site-data layer merge is strict (see
+// mergeIntoStrict in internal/sitegen/site_data_layers.go), so the same scalar
+// defined by two layers is a hard build error and an override cannot be another
+// layer file. Writing it post-validation also means the key needs no contract
+// entry of its own when the site data declares none.
+func injectRecaptchaSiteKey(siteData map[string]any, key string) {
+	if key == "" {
+		return
+	}
+	siteData["recaptcha_site_key"] = key
+}
+
 // pruneDisabledSectionData removes references to disabled sections from the site
 // data that templates render unconditionally: the nav/footer list, the human
-// sitemap page's link + post lists, and the home page's blog/courses blocks
-// (which gate on data presence). Runs after section flags are injected — i.e.
-// after contract validation — so the tracer still sees the full data. Together
-// with filterInternalPages (drops the pages) and filterDisabledSectionURLs
+// sitemap page's link + post lists, and each disabled section's table-declared
+// prune hook (e.g. the home page's blog/courses blocks, which gate on data
+// presence). Runs after section flags are injected — i.e. after contract
+// validation — so the tracer still sees the full data. Together with
+// filterInternalPages (drops the pages) and filterDisabledSectionURLs
 // (sitemap.xml) this ensures a disabled section leaves no reachable link, so the
 // internal link checker stays green.
 func pruneDisabledSectionData(siteData map[string]any, disabled []string) {
@@ -676,23 +825,14 @@ func pruneDisabledSectionData(siteData map[string]any, disabled []string) {
 	}
 	// nav + footer both range over siteData["nav"].
 	siteData["nav"] = filterLinksBySection(siteData["nav"], off)
-	pages, ok := siteData["pages"].(map[string]any)
-	if !ok {
-		return
-	}
-	if sm, ok := pages["sitemap"].(map[string]any); ok {
-		sm["links"] = filterLinksBySection(sm["links"], off)
-	}
-	if off["blog"] {
-		// Home blog block + sitemap post list read pages.blog.posts.
-		if blog, ok := pages["blog"].(map[string]any); ok {
-			blog["posts"] = []any{}
+	if pages, ok := siteData["pages"].(map[string]any); ok {
+		if sm, ok := pages["sitemap"].(map[string]any); ok {
+			sm["links"] = filterLinksBySection(sm["links"], off)
 		}
 	}
-	if off["courses"] {
-		// Home courses block gates on pages.index.courses_section.
-		if idx, ok := pages["index"].(map[string]any); ok {
-			delete(idx, "courses_section")
+	for _, s := range sectionTable {
+		if off[s.name] && s.prune != nil {
+			s.prune(siteData)
 		}
 	}
 }
@@ -750,7 +890,7 @@ func generateSitemapFromConfig(configPath, websiteRoot, outDir string, extraURLs
 	return nil
 }
 
-func generateSitemapFromPages(baseURL, templatesDir string, pages []sitegen.PageTemplate, outDir string, cleanURLs bool, extraURLs []sitemap.URLItem) error {
+func generateSitemapFromPages(baseURL, templatesDir string, pages []sitegen.PageTemplate, outDir string, extraURLs []sitemap.URLItem) error {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
 		return fmt.Errorf("sitemap base URL cannot be empty")
@@ -758,13 +898,12 @@ func generateSitemapFromPages(baseURL, templatesDir string, pages []sitegen.Page
 
 	urls := make([]sitemap.URLItem, 0, len(pages)+len(extraURLs))
 	for _, page := range pages {
-		var path string
+		// Extension-free, matching resolvePageTarget. A sitemap advertising the
+		// .html form would hand crawlers the URL the CDN 301s away from, which
+		// spends the site's crawl budget on redirects.
+		path := "/" + page.Name
 		if page.Name == "index" {
 			path = "/"
-		} else if cleanURLs {
-			path = "/" + page.Name
-		} else {
-			path = "/" + page.Name + ".html"
 		}
 
 		item := sitemap.URLItem{Path: path}
@@ -825,6 +964,7 @@ type devBuildPayload struct {
 	Posts         []devItemEntry `json:"posts"`
 	Courses       []devItemEntry `json:"courses"`
 	Projects      []devItemEntry `json:"projects"`
+	Listings      []devItemEntry `json:"listings"`
 }
 
 // devItemEntry carries the title/slug and declared language codes for one
@@ -855,19 +995,36 @@ func buildDevDataPayload(opts buildOptions, siteData map[string]any, content *op
 	payload := devBuildPayload{
 		ContentSource: opts.contentSource,
 		ContentLangs:  contentLangs,
-		Posts:         make([]devItemEntry, 0, len(content.posts)),
-		Courses:       make([]devItemEntry, 0, len(content.courses)),
-		Projects:      make([]devItemEntry, 0, len(content.projects)),
 	}
 
-	for _, p := range content.posts {
-		payload.Posts = append(payload.Posts, devItemEntry{ID: p.Meta.Slug, Langs: p.Meta.AvailableLanguages})
+	// Each field below mirrors a table-declared section (sections.go) and is
+	// only populated while sectionEnabled agrees that section is on, so the
+	// dev payload never advertises content a disabled section has hidden
+	// everywhere else in the build (pages, sitemap, nav) — even if content.*
+	// were ever populated ahead of a section being toggled off.
+	if sectionEnabled(siteData, "blog") {
+		payload.Posts = make([]devItemEntry, 0, len(content.posts))
+		for _, p := range content.posts {
+			payload.Posts = append(payload.Posts, devItemEntry{ID: p.Meta.Slug, Langs: p.Meta.AvailableLanguages})
+		}
 	}
-	for _, c := range content.courses {
-		payload.Courses = append(payload.Courses, devItemEntry{ID: c.Title, Langs: c.SupportedLanguages})
+	if sectionEnabled(siteData, "courses") {
+		payload.Courses = make([]devItemEntry, 0, len(content.courses))
+		for _, c := range content.courses {
+			payload.Courses = append(payload.Courses, devItemEntry{ID: c.Title, Langs: c.SupportedLanguages})
+		}
 	}
-	for _, p := range content.projects {
-		payload.Projects = append(payload.Projects, devItemEntry{ID: p.Title, Langs: nil})
+	if sectionEnabled(siteData, "projects") {
+		payload.Projects = make([]devItemEntry, 0, len(content.projects))
+		for _, p := range content.projects {
+			payload.Projects = append(payload.Projects, devItemEntry{ID: p.Title, Langs: nil})
+		}
+	}
+	if sectionEnabled(siteData, "listings") {
+		payload.Listings = make([]devItemEntry, 0, len(content.listings))
+		for _, l := range content.listings {
+			payload.Listings = append(payload.Listings, devItemEntry{ID: listings.ID(l), Langs: nil})
+		}
 	}
 
 	b, err := json.Marshal(payload)

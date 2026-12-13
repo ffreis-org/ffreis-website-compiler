@@ -1,6 +1,7 @@
 package buildcmd
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +55,86 @@ func TestInjectNavigationEnhancements_InjectedExactlyOnce(t *testing.T) {
 	}
 }
 
+// ── injectPerPageStylesheet ────────────────────────────────────────────────────
+
+func TestInjectPerPageStylesheet_FileExists_LinkInjected(t *testing.T) {
+	dir := makeStylesheetDir(t, map[string]string{"css/pages/login.css": ".login{}"})
+	html := `<html><head><link rel="stylesheet" href="/css/app.css"></head><body></body></html>`
+	got := injectPerPageStylesheet(html, dir, "login")
+	if !strings.Contains(got, `<link rel="stylesheet" href="/css/pages/login.css">`) {
+		t.Errorf("expected per-page stylesheet link injected, got: %s", got)
+	}
+}
+
+func TestInjectPerPageStylesheet_FileAbsent_NoOp(t *testing.T) {
+	dir := t.TempDir() // no css/pages/ directory at all
+	html := `<html><head><link rel="stylesheet" href="/css/app.css"></head><body></body></html>`
+	got := injectPerPageStylesheet(html, dir, "login")
+	if got != html {
+		t.Errorf("expected byte-identical output when no per-page stylesheet exists, got: %s", got)
+	}
+}
+
+func TestInjectPerPageStylesheet_EmptyPageName_NoOp(t *testing.T) {
+	dir := makeStylesheetDir(t, map[string]string{"css/pages/.css": "x"}) // pathological, shouldn't matter
+	html := `<html><head></head><body></body></html>`
+	got := injectPerPageStylesheet(html, dir, "")
+	if got != html {
+		t.Errorf("expected no-op for empty pageName, got: %s", got)
+	}
+}
+
+func TestInjectPerPageStylesheet_InjectedAfterExistingHeadLinks(t *testing.T) {
+	// Cascade order: the per-page link must land AFTER any stylesheet links
+	// already in the template (right before </head>) so page-specific rules
+	// can override shared ones.
+	dir := makeStylesheetDir(t, map[string]string{"css/pages/login.css": ".login{}"})
+	html := `<html><head><link rel="stylesheet" href="/css/app.css"></head><body></body></html>`
+	got := injectPerPageStylesheet(html, dir, "login")
+	appIdx := strings.Index(got, "app.css")
+	pageIdx := strings.Index(got, "pages/login.css")
+	if appIdx < 0 || pageIdx < 0 || pageIdx < appIdx {
+		t.Errorf("expected pages/login.css after app.css in document order, got: %s", got)
+	}
+	if strings.Index(got, "</head>") < pageIdx {
+		t.Errorf("expected per-page link still inside <head>, got: %s", got)
+	}
+}
+
+func TestInjectPerPageStylesheet_DifferentPageNameNotMatched(t *testing.T) {
+	// Only the exact css/pages/<pageName>.css file is picked up — a stylesheet
+	// for a DIFFERENT page must not leak onto this one.
+	dir := makeStylesheetDir(t, map[string]string{"css/pages/signup.css": ".signup{}"})
+	html := `<html><head></head><body></body></html>`
+	got := injectPerPageStylesheet(html, dir, "login")
+	if got != html {
+		t.Errorf("expected no-op when only a different page's stylesheet exists, got: %s", got)
+	}
+}
+
+func TestInjectPerPageStylesheet_FlowsThroughExistingInlinePipeline(t *testing.T) {
+	// End-to-end proof that the injected link needs no new CSS-handling code:
+	// transformStylesheets (the same function every other stylesheet goes
+	// through) must pick it up and inline it exactly like an explicit
+	// template-authored <link> tag.
+	dir := makeStylesheetDir(t, map[string]string{
+		"css/app.css":         "body{margin:0}",
+		"css/pages/login.css": ".login{color:red}",
+	})
+	html := `<html><head><link rel="stylesheet" href="/css/app.css"></head><body></body></html>`
+	withPageCSS := injectPerPageStylesheet(html, dir, "login")
+	got, err := transformStylesheets(withPageCSS, dir, false, false, cssPruneOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(got, `<link rel="stylesheet"`) {
+		t.Error("expected both stylesheets converted to <style> blocks, found a surviving <link>")
+	}
+	if !strings.Contains(got, "margin:0") || !strings.Contains(got, "color:red") {
+		t.Errorf("expected both shared and per-page CSS content inlined, got: %s", got)
+	}
+}
+
 // ── transformStylesheets ──────────────────────────────────────────────────────
 
 func makeStylesheetDir(t *testing.T, files map[string]string) string {
@@ -70,7 +151,7 @@ func makeStylesheetDir(t *testing.T, files map[string]string) string {
 func TestTransformStylesheets_HeadLinkBecomesStyleBlock(t *testing.T) {
 	dir := makeStylesheetDir(t, map[string]string{"css/main.css": "body{color:red}"})
 	html := `<html><head><link rel="stylesheet" href="/css/main.css"></head><body></body></html>`
-	got, err := transformStylesheets(html, dir, false, false)
+	got, err := transformStylesheets(html, dir, false, false, cssPruneOptions{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -89,7 +170,7 @@ func TestTransformStylesheets_HeadLinkBecomesStyleBlock(t *testing.T) {
 func TestTransformStylesheets_BodyLinkGetsDeferredPattern(t *testing.T) {
 	dir := makeStylesheetDir(t, map[string]string{"css/widget.css": ".w{}"})
 	html := `<html><head></head><body><link rel="stylesheet" href="/css/widget.css"><p>hi</p></body></html>`
-	got, err := transformStylesheets(html, dir, false, false)
+	got, err := transformStylesheets(html, dir, false, false, cssPruneOptions{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -107,7 +188,7 @@ func TestTransformStylesheets_BodyLinkGetsDeferredPattern(t *testing.T) {
 func TestTransformStylesheets_HeadMediaAttributePreserved(t *testing.T) {
 	dir := makeStylesheetDir(t, map[string]string{"css/print.css": "@media print{body{font-size:12pt}}"})
 	html := `<html><head><link rel="stylesheet" href="/css/print.css" media="print"></head></html>`
-	got, err := transformStylesheets(html, dir, false, false)
+	got, err := transformStylesheets(html, dir, false, false, cssPruneOptions{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -119,7 +200,7 @@ func TestTransformStylesheets_HeadMediaAttributePreserved(t *testing.T) {
 func TestTransformStylesheets_InlineBodyCSSFlagInlinesBodyLink(t *testing.T) {
 	dir := makeStylesheetDir(t, map[string]string{"css/widget.css": ".w{color:blue}"})
 	html := `<html><head></head><body><link rel="stylesheet" href="/css/widget.css"></body></html>`
-	got, err := transformStylesheets(html, dir, false, true) // inlineBodyCSS=true
+	got, err := transformStylesheets(html, dir, false, true, cssPruneOptions{}) // inlineBodyCSS=true
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -135,7 +216,7 @@ func TestTransformStylesheets_NoHeadTagInlinesEverything(t *testing.T) {
 	// If there's no </head>, the entire document is treated as head.
 	dir := makeStylesheetDir(t, map[string]string{"css/main.css": "body{}"})
 	html := `<html><link rel="stylesheet" href="/css/main.css"><p>content</p></html>`
-	got, err := transformStylesheets(html, dir, false, false)
+	got, err := transformStylesheets(html, dir, false, false, cssPruneOptions{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -147,7 +228,7 @@ func TestTransformStylesheets_NoHeadTagInlinesEverything(t *testing.T) {
 func TestTransformStylesheets_ExternalStylesheetsUntouched(t *testing.T) {
 	dir := t.TempDir()
 	html := `<html><head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto"></head></html>`
-	got, err := transformStylesheets(html, dir, false, false)
+	got, err := transformStylesheets(html, dir, false, false, cssPruneOptions{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -162,7 +243,7 @@ func TestTransformStylesheets_EmbedFontsTurnsURLsToDataURIs(t *testing.T) {
 		"fonts/f.woff2": "woff2bytes",
 	})
 	html := `<html><head><link rel="stylesheet" href="/css/main.css"></head></html>`
-	got, err := transformStylesheets(html, dir, true, false) // embedFonts=true
+	got, err := transformStylesheets(html, dir, true, false, cssPruneOptions{}) // embedFonts=true
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -281,20 +362,13 @@ func TestResolveCSSAssetRef_RootCSSFile(t *testing.T) {
 
 // ── resolvePageTarget ─────────────────────────────────────────────────────────
 
-func TestResolvePageTarget_NormalURL(t *testing.T) {
+// Extension-free output is the only mode: there is no flag and no flat variant,
+// so the old TestResolvePageTarget_NormalURL (asserting `about.html`) is gone
+// rather than inverted — a test whose name says "normal" and asserts the shape
+// the compiler no longer produces is worse than no test.
+func TestResolvePageTarget_PageBecomesDirectoryIndex(t *testing.T) {
 	outDir := t.TempDir()
 	path, err := resolvePageTarget(outDir, "about", false)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.HasSuffix(path, "about.html") {
-		t.Errorf("expected about.html, got %q", path)
-	}
-}
-
-func TestResolvePageTarget_CleanURLs(t *testing.T) {
-	outDir := t.TempDir()
-	path, err := resolvePageTarget(outDir, "about", true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -303,14 +377,36 @@ func TestResolvePageTarget_CleanURLs(t *testing.T) {
 	}
 }
 
-func TestResolvePageTarget_IndexPageCleanURLs(t *testing.T) {
+// A fragment stays FLAT: it is fetched by the site's own JS at a literal URL
+// (forma's `data-signed-in-fragment="fragment-x.html"`), so a directory index
+// would 404 that fetch with no link for linkcheck to catch.
+func TestResolvePageTarget_FragmentStaysFlat(t *testing.T) {
 	outDir := t.TempDir()
-	path, err := resolvePageTarget(outDir, "index", true)
+	path, err := resolvePageTarget(outDir, "fragment-account-billing", true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.HasSuffix(path, "fragment-account-billing.html") {
+		t.Errorf("expected fragment-account-billing.html, got %q", path)
+	}
+	if strings.Contains(path, filepath.Join("fragment-account-billing", "index.html")) {
+		t.Errorf("a fragment must not become a directory index, got %q", path)
+	}
+}
+
+// The index page is the one exception, and not an exception to the convention:
+// `<dir>/index.html` IS its extension-free form, because the directory is the URL.
+func TestResolvePageTarget_IndexStaysAtRoot(t *testing.T) {
+	outDir := t.TempDir()
+	path, err := resolvePageTarget(outDir, "index", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !strings.HasSuffix(path, "index.html") {
 		t.Errorf("expected index.html, got %q", path)
+	}
+	if strings.HasSuffix(path, filepath.Join("index", "index.html")) {
+		t.Errorf("index must not be nested into its own directory, got %q", path)
 	}
 }
 
@@ -373,7 +469,7 @@ func TestInlineLocalAssets_InlinesImage(t *testing.T) {
 
 // ── clean URLs integration ────────────────────────────────────────────────────
 
-func TestRun_CleanURLsProducesIndexHTML(t *testing.T) {
+func TestRun_PagesAreEmittedAsDirectoryIndexes(t *testing.T) {
 	websiteRoot := newTestWebsiteRoot(t)
 	testutil.WriteFiles(t, map[string]string{
 		filepath.Join(websiteRoot, "src", "assets", "css", fileMainCSS):           mainCSSContent,
@@ -385,20 +481,20 @@ func TestRun_CleanURLsProducesIndexHTML(t *testing.T) {
 	args := []string{
 		flagWebsiteRoot, websiteRoot,
 		flagOut, outDir,
-		"-clean-urls",
 	}
 	if err := Run(args, testutil.DiscardLogger()); err != nil {
 		t.Fatalf(buildRunFailed, err)
 	}
 
-	// agenda page must be at agenda/index.html, not agenda.html.
+	// No flag: extension-free output is the only mode. agenda must be at
+	// agenda/index.html, never agenda.html.
 	agendaIndexPath := filepath.Join(outDir, "agenda", "index.html")
 	if _, err := os.Stat(agendaIndexPath); err != nil {
 		t.Fatalf("expected %s to exist: %v", agendaIndexPath, err)
 	}
 	// The old .html path must not exist.
 	if _, err := os.Stat(filepath.Join(outDir, "agenda.html")); !os.IsNotExist(err) {
-		t.Fatalf("expected agenda.html absent with clean-urls, got err=%v", err)
+		t.Fatalf("expected agenda.html absent, got err=%v", err)
 	}
 }
 
@@ -497,6 +593,61 @@ func TestRun_SiteWebmanifestCopiedToRoot(t *testing.T) {
 	mustStat(t, filepath.Join(outDir, "site.webmanifest"))
 }
 
+// TestRun_SiteWebmanifestIconSrcRewrittenToFingerprintedPath reproduces the
+// P0-3 bug: site.webmanifest/manifest.json used to be copied byte-for-byte
+// verbatim (via copyExistingFiles), so a JSON payload like
+// `{"icons":[{"src":"/images/logo-256.png"}]}` reached dist unchanged even
+// though the actual icon file — like every other locally-referenced asset —
+// is fingerprinted (renamed with a content hash) before it is written to
+// dist. The manifest's icons[].src therefore pointed at a filename that never
+// existed in the compiled output, 404ing in production. The icon is also
+// referenced from a <link rel="icon"> tag here, mirroring the realistic
+// favicon-generator output the bug was found in: that reference IS
+// fingerprinted correctly (a different, already-working code path), so the
+// hashed file really is the one present in dist — the manifest just needs to
+// agree on the name.
+func TestRun_SiteWebmanifestIconSrcRewrittenToFingerprintedPath(t *testing.T) {
+	websiteRoot := newTestWebsiteRoot(t)
+	testutil.MustMkdirAll(t, filepath.Join(websiteRoot, "src", "assets", "images"))
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(websiteRoot, "src", "assets", "css", fileMainCSS):           mainCSSContent,
+		filepath.Join(websiteRoot, "src", "assets", "images", "logo-256.png"):     "pngdata",
+		filepath.Join(websiteRoot, "src", "assets", "site.webmanifest"):           `{"name":"Example","icons":[{"src":"/images/logo-256.png","sizes":"256x256","type":"image/png"}]}`,
+		filepath.Join(websiteRoot, "src", "data", fileSiteContractYAML):           "",
+		filepath.Join(websiteRoot, "src", "templates", "partials", "head.gohtml"): `{{define "head"}}<link rel="stylesheet" href="/css/main.css"><link rel="icon" href="/images/logo-256.png"><link rel="manifest" href="/site.webmanifest">{{end}}`,
+		filepath.Join(websiteRoot, "src", "templates", "pages", fileAgendaGoHTML): `{{define "page"}}<p>ok</p>{{end}}`,
+	})
+
+	outDir := t.TempDir()
+	if err := Run([]string{flagWebsiteRoot, websiteRoot, flagOut, outDir}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	manifestRaw := mustReadFile(t, filepath.Join(outDir, "site.webmanifest"))
+	var manifest struct {
+		Icons []struct {
+			Src string `json:"src"`
+		} `json:"icons"`
+	}
+	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatalf("parsing output site.webmanifest: %v", err)
+	}
+	if len(manifest.Icons) != 1 {
+		t.Fatalf("expected 1 icon in output manifest, got %d: %s", len(manifest.Icons), manifestRaw)
+	}
+	iconSrc := manifest.Icons[0].Src
+	if iconSrc == "/images/logo-256.png" {
+		t.Fatalf("expected icons[0].src to be rewritten to a fingerprinted path, got unfingerprinted %q", iconSrc)
+	}
+
+	// The path the manifest now points at must exist in dist — this is the
+	// actual production symptom: browsers 404 fetching a stale icon name.
+	iconPath := filepath.Join(outDir, filepath.FromSlash(strings.TrimPrefix(iconSrc, "/")))
+	if _, err := os.Stat(iconPath); err != nil {
+		t.Fatalf("manifest icons[0].src %q does not exist in dist: %v", iconSrc, err)
+	}
+}
+
 func TestRun_WellKnownDiscoveryAssetsAbsentAreNoop(t *testing.T) {
 	websiteRoot := newTestWebsiteRoot(t)
 	testutil.WriteFiles(t, map[string]string{
@@ -544,6 +695,58 @@ func TestRun_HeadCSSURLRewrittenToRootRelative(t *testing.T) {
 	}
 }
 
+// A bare url(#id) names an SVG paint server defined in the same document. It
+// is not a path. Resolving it as one produced url("/css/#chainCore") and every
+// element using that fill silently lost it — knowalchemy-website had to move
+// three declarations into an inline <style> to escape this pass.
+func TestRun_FragmentOnlyCSSURLIsNotTreatedAsAPath(t *testing.T) {
+	websiteRoot := newTestWebsiteRoot(t)
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(websiteRoot, "src", "assets", "css", fileMainCSS):           `.n circle{fill:url(#chainCore)}`,
+		filepath.Join(websiteRoot, "src", "data", fileSiteContractYAML):           "",
+		filepath.Join(websiteRoot, "src", "templates", "pages", fileAgendaGoHTML): `{{define "page"}}<p>ok</p>{{end}}`,
+	})
+
+	outDir := t.TempDir()
+	if err := Run([]string{flagWebsiteRoot, websiteRoot, flagOut, outDir}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	html := string(mustReadFile(t, filepath.Join(outDir, fileAgendaHTML)))
+	if strings.Contains(html, "/css/#chainCore") {
+		t.Errorf("fragment resolved against the stylesheet directory: %s", html)
+	}
+	if !strings.Contains(html, "url(#chainCore)") {
+		t.Errorf("expected the fragment left verbatim, got: %s", html)
+	}
+}
+
+// The fix must not stop a real relative url() from being rebased, or it would
+// trade one silent 404 for another.
+func TestRun_FragmentFixDoesNotStopRealRefsBeingRebased(t *testing.T) {
+	websiteRoot := newTestWebsiteRoot(t)
+	testutil.MustMkdirAll(t, filepath.Join(websiteRoot, "src", "assets", "img"))
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(websiteRoot, "src", "assets", "img", "bg.png"):              "pngdata",
+		filepath.Join(websiteRoot, "src", "assets", "css", fileMainCSS):           `.a{background:url("../img/bg.png")}.n{fill:url(#g)}`,
+		filepath.Join(websiteRoot, "src", "data", fileSiteContractYAML):           "",
+		filepath.Join(websiteRoot, "src", "templates", "pages", fileAgendaGoHTML): `{{define "page"}}<p>ok</p>{{end}}`,
+	})
+
+	outDir := t.TempDir()
+	if err := Run([]string{flagWebsiteRoot, websiteRoot, flagOut, outDir}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	html := string(mustReadFile(t, filepath.Join(outDir, fileAgendaHTML)))
+	if !strings.Contains(html, `url("/img/bg.`) {
+		t.Errorf("a real relative ref should still be rebased and fingerprinted: %s", html)
+	}
+	if !strings.Contains(html, "url(#g)") {
+		t.Errorf("the fragment alongside it should be untouched: %s", html)
+	}
+}
+
 // ── copy-assets=false ────────────────────────────────────────────────────────
 
 func TestRun_CopyAssetsFalseSkipsAllAssets(t *testing.T) {
@@ -573,9 +776,12 @@ func TestRun_CopyAssetsFalseSkipsAllAssets(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
+	// The agenda page is a DIRECTORY (agenda/index.html), not a file, because
+	// every page but the index is emitted as a directory index. The assertion is
+	// still "nothing but the page and the sitemap" — only the page's shape changed.
 	for _, name := range names {
-		if name != "agenda.html" && name != "sitemap.xml" {
-			t.Errorf("unexpected file in dist with copy-assets=false: %s", name)
+		if name != "agenda" && name != "sitemap.xml" {
+			t.Errorf("unexpected entry in dist with copy-assets=false: %s", name)
 		}
 	}
 }
@@ -614,7 +820,7 @@ func TestRun_SameAssetFingerprintedConsistentlyAcrossPages(t *testing.T) {
 	}
 
 	indexHTML := string(mustReadFile(t, filepath.Join(outDir, "index.html")))
-	agendaHTML := string(mustReadFile(t, filepath.Join(outDir, "agenda.html")))
+	agendaHTML := string(mustReadFile(t, filepath.Join(outDir, "agenda", "index.html")))
 	srcIndex := extractImgSrc(indexHTML)
 	srcAgenda := extractImgSrc(agendaHTML)
 
@@ -698,5 +904,316 @@ func TestInjectTracker_QuotesEmbeddedInValuesAreEscaped(t *testing.T) {
 	})
 	if !strings.Contains(got, `siteId:"flem\"ming"`) {
 		t.Errorf("expected escaped quote in siteId, got: %s", got)
+	}
+}
+
+// ── injectScriptDefer ──────────────────────────────────────────────────────
+
+func TestInjectScriptDefer_AddsDeferToLocalScript(t *testing.T) {
+	html := `<body><script src="/app.js"></script></body>`
+	got, err := injectScriptDefer(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// Exact-shape check, not just substring presence: a regression here once
+	// inserted the attribute into the CLOSING tag ("</script defer>"), which
+	// still contains the substring ` defer` and so passed a looser
+	// Contains-only check despite being invalid HTML.
+	//
+	// The attribute is BARE, not `defer="defer"`: html-validate's default
+	// attribute-boolean-style ("omit") rejects the value form, so the XHTML
+	// spelling put one markup error in every consumer's output per deferred
+	// script.
+	want := `<body><script src="/app.js" defer></script></body>`
+	if got != want {
+		t.Errorf("expected defer on the opening tag, got: %s\nwant: %s", got, want)
+	}
+}
+
+// TestInjectScriptDefer_UsesBareBooleanAttribute pins the SPELLING, not just
+// the presence, of the injected attribute.
+//
+// `defer="defer"` and a bare `defer` are both valid HTML5, so no amount of
+// "is it deferred?" testing distinguishes them -- which is why the XHTML form
+// survived here. It is not cosmetic: html-validate's default
+// attribute-boolean-style is "omit", so every consumer running the fleet's
+// markup gate got one error per deferred script in output THIS compiler
+// generated. Measured on ffreis-editify at v1.0.1: 8 of its 35 html-validate
+// errors were exactly this, in 9 generated pages.
+//
+// Asserting the absence of the value form is the half that matters; a presence
+// check alone passes for both spellings.
+func TestInjectScriptDefer_UsesBareBooleanAttribute(t *testing.T) {
+	html := `<body><script src="/app.js"></script><script src="/vendor/lib.js"></script></body>`
+	got, err := injectScriptDefer(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(got, `defer="defer"`) {
+		t.Errorf("injected the XHTML value form, which html-validate's attribute-boolean-style rejects; got: %s", got)
+	}
+	if strings.Count(got, " defer>") != 2 {
+		t.Errorf("expected a bare `defer` on both local scripts, got: %s", got)
+	}
+}
+
+func TestInjectScriptDefer_LeavesExternalScriptUntouched(t *testing.T) {
+	html := `<body><script src="https://cdn.example.com/lib.js"></script></body>`
+	got, err := injectScriptDefer(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(got, "defer") {
+		t.Errorf("expected external script left untouched, got: %s", got)
+	}
+}
+
+func TestInjectScriptDefer_LeavesModuleScriptUntouched(t *testing.T) {
+	html := `<body><script type="module" src="/app.js"></script></body>`
+	got, err := injectScriptDefer(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(got, "defer") {
+		t.Errorf("expected type=module script left untouched (already deferred by spec), got: %s", got)
+	}
+}
+
+func TestInjectScriptDefer_RespectsExistingDefer(t *testing.T) {
+	html := `<body><script defer src="/app.js"></script></body>`
+	got, err := injectScriptDefer(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Count(got, "defer") != 1 {
+		t.Errorf("expected exactly one defer (not duplicated), got: %s", got)
+	}
+}
+
+func TestInjectScriptDefer_RespectsExistingAsync(t *testing.T) {
+	html := `<body><script async src="/app.js"></script></body>`
+	got, err := injectScriptDefer(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(got, "defer") {
+		t.Errorf("expected async script left as-is, not also given defer, got: %s", got)
+	}
+}
+
+func TestInjectScriptDefer_DoesNotMatchDeferSubstringInSrcPath(t *testing.T) {
+	// A src path that happens to contain "defer" (e.g. a directory name) must
+	// not be mistaken for an already-deferred script.
+	html := `<body><script src="/deferred-utils/app.js"></script></body>`
+	got, err := injectScriptDefer(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(got, `<script src="/deferred-utils/app.js" defer>`) {
+		t.Errorf("expected defer added despite 'defer' substring in src path, got: %s", got)
+	}
+}
+
+func TestInjectScriptDefer_MultipleScriptsAllDeferred(t *testing.T) {
+	html := `<body><script src="/a.js"></script><script src="/b.js"></script><script src="/c.js"></script></body>`
+	got, err := injectScriptDefer(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := `<body><script src="/a.js" defer></script><script src="/b.js" defer></script><script src="/c.js" defer></script></body>`
+	if got != want {
+		t.Errorf("expected all three local scripts deferred on their opening tags in order, got: %s\nwant: %s", got, want)
+	}
+	if strings.Contains(got, "</script defer") {
+		t.Errorf("expected no closing tag to carry an attribute, got: %s", got)
+	}
+}
+
+// ── hoistExternalCSSImports ─────────────────────────────────────────────────
+
+func TestHoistExternalCSSImports_HoistsImportToLinkAndPreconnect(t *testing.T) {
+	html := `<head><style>@import url("https://fonts.example.com/css?family=X");body{color:red}</style></head>`
+	got, err := hoistExternalCSSImports(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(got, "@import") {
+		t.Errorf("expected @import removed from style block, got: %s", got)
+	}
+	if !strings.Contains(got, `<link rel="stylesheet" href="https://fonts.example.com/css?family=X">`) {
+		t.Errorf("expected hoisted stylesheet link, got: %s", got)
+	}
+	if !strings.Contains(got, `<link rel="preconnect" href="https://fonts.example.com">`) {
+		t.Errorf("expected preconnect for the import's origin, got: %s", got)
+	}
+	if !strings.Contains(got, "color:red") {
+		t.Errorf("expected the rest of the style block's CSS preserved, got: %s", got)
+	}
+}
+
+func TestHoistExternalCSSImports_HoistedLinkPrecedesStyleBlock(t *testing.T) {
+	html := `<head><style>@import url("https://fonts.example.com/css");body{}</style></head>`
+	got, err := hoistExternalCSSImports(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	linkIdx := strings.Index(got, "<link")
+	styleIdx := strings.Index(got, "<style")
+	if linkIdx == -1 || styleIdx == -1 || linkIdx > styleIdx {
+		t.Errorf("expected hoisted <link> to precede <style> (cascade order), got: %s", got)
+	}
+}
+
+func TestHoistExternalCSSImports_GoogleFontsGetsBonusGstaticPreconnect(t *testing.T) {
+	html := `<head><style>@import url("https://fonts.googleapis.com/css2?family=Roboto");</style></head>`
+	got, err := hoistExternalCSSImports(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(got, `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>`) {
+		t.Errorf("expected bonus fonts.gstatic.com preconnect for a Google Fonts import, got: %s", got)
+	}
+}
+
+func TestHoistExternalCSSImports_NonGoogleFontsImportNoBonusPreconnect(t *testing.T) {
+	html := `<head><style>@import url("https://fonts.example.com/css");</style></head>`
+	got, err := hoistExternalCSSImports(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(got, "gstatic") {
+		t.Errorf("expected no gstatic preconnect for a non-Google-Fonts import, got: %s", got)
+	}
+}
+
+func TestHoistExternalCSSImports_SameImportAcrossTwoStyleBlocksHoistedOnce(t *testing.T) {
+	html := `<head>` +
+		`<style>@import url("https://fonts.example.com/css");body{}</style>` +
+		`<style>@import url("https://fonts.example.com/css");.w{}</style>` +
+		`</head>`
+	got, err := hoistExternalCSSImports(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if n := strings.Count(got, `<link rel="stylesheet" href="https://fonts.example.com/css">`); n != 1 {
+		t.Errorf("expected the duplicate import hoisted exactly once, got %d: %s", n, got)
+	}
+	if n := strings.Count(got, `<link rel="preconnect" href="https://fonts.example.com">`); n != 1 {
+		t.Errorf("expected preconnect deduplicated exactly once, got %d: %s", n, got)
+	}
+}
+
+func TestHoistExternalCSSImports_NoOpWhenNoExternalImport(t *testing.T) {
+	html := `<head><style>body{color:red}</style></head>`
+	got, err := hoistExternalCSSImports(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != html {
+		t.Errorf("expected no change when there's no external @import, got: %s", got)
+	}
+}
+
+func TestHoistExternalCSSImports_LocalImportLeftAlone(t *testing.T) {
+	// A local @import should never appear here in practice (flattenCSSImports
+	// already expands it before this runs), but this function must not
+	// mistake one for external if it somehow does.
+	html := `<head><style>@import url("/css/shared.css");body{}</style></head>`
+	got, err := hoistExternalCSSImports(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(got, `@import url("/css/shared.css")`) {
+		t.Errorf("expected local @import left untouched, got: %s", got)
+	}
+	if strings.Contains(got, `<link rel="stylesheet"`) {
+		t.Errorf("expected no hoisted link for a local import, got: %s", got)
+	}
+}
+
+func TestHoistExternalCSSImports_PreservesMediaQuerySuffix(t *testing.T) {
+	// "@import url(...) print;" must become a <link media="print">, not an
+	// unconditional one -- dropping the suffix would silently make a
+	// conditional import apply unconditionally.
+	html := `<head><style>@import url("https://fonts.example.com/print.css") print;</style></head>`
+	got, err := hoistExternalCSSImports(html)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(got, `<link rel="stylesheet" href="https://fonts.example.com/print.css" media="print">`) {
+		t.Errorf("expected hoisted link to carry the media=print condition, got: %s", got)
+	}
+}
+
+func TestRun_HoistsExternalFontImportThroughFullPipeline(t *testing.T) {
+	websiteRoot := newTestWebsiteRoot(t)
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(websiteRoot, "src", "assets", "css", fileMainCSS):           `@import url("https://fonts.googleapis.com/css2?family=Roboto");body{color:#000}`,
+		filepath.Join(websiteRoot, "src", "data", fileSiteContractYAML):           "",
+		filepath.Join(websiteRoot, "src", "templates", "pages", fileAgendaGoHTML): `{{define "page"}}<p>hello</p>{{end}}`,
+	})
+
+	outDir := t.TempDir()
+	if err := Run([]string{flagWebsiteRoot, websiteRoot, flagOut, outDir}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	html := string(mustReadFile(t, filepath.Join(outDir, fileAgendaHTML)))
+	if strings.Contains(html, "@import") {
+		t.Fatalf("expected @import hoisted out of the rendered page, got: %s", html)
+	}
+	if !strings.Contains(html, `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto">`) {
+		t.Fatalf("expected hoisted Google Fonts stylesheet link in rendered page, got: %s", html)
+	}
+	if !strings.Contains(html, `<link rel="preconnect" href="https://fonts.googleapis.com">`) {
+		t.Fatalf("expected preconnect to fonts.googleapis.com in rendered page, got: %s", html)
+	}
+	if !strings.Contains(html, `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>`) {
+		t.Fatalf("expected bonus preconnect to fonts.gstatic.com in rendered page, got: %s", html)
+	}
+}
+
+// ── blankIndentedLines ─────────────────────────────────────────────────────
+
+func TestBlankIndentedLines_EmptiesWhitespaceOnlyLines(t *testing.T) {
+	// The shape a Go template leaves behind when an action on its own indented
+	// line renders nothing: the indentation and the newline survive.
+	html := "<head>\n  <meta charset=\"utf-8\">\n  \n\t\n  <title>x</title>\n</head>"
+	got := blankIndentedLines(html)
+	want := "<head>\n  <meta charset=\"utf-8\">\n\n\n  <title>x</title>\n</head>"
+	if got != want {
+		t.Errorf("whitespace-only lines not emptied\ngot:  %q\nwant: %q", got, want)
+	}
+}
+
+func TestBlankIndentedLines_PreservesLineCount(t *testing.T) {
+	// Emptying, not deleting: every other line keeps its number, so a
+	// validator's reported line numbers still point at the right source line.
+	html := "a\n  \nb\n   \nc"
+	got := blankIndentedLines(html)
+	if gotN, wantN := strings.Count(got, "\n"), strings.Count(html, "\n"); gotN != wantN {
+		t.Errorf("line count changed: got %d newlines, want %d (%q)", gotN, wantN, got)
+	}
+}
+
+func TestBlankIndentedLines_LeavesTrailingWhitespaceAfterContent(t *testing.T) {
+	// Deliberately narrow: trailing whitespace AFTER real content is left
+	// alone, because inside <pre>/<textarea> removing it is a visible change.
+	// A whitespace-only line renders identically empty either way, which is
+	// why only that case is safe to normalise.
+	html := "<pre>\nkeep me   \n  \n</pre>"
+	got := blankIndentedLines(html)
+	if !strings.Contains(got, "keep me   \n") {
+		t.Errorf("trailing whitespace after content was stripped: %q", got)
+	}
+	if !strings.Contains(got, "\n\n</pre>") {
+		t.Errorf("whitespace-only line inside <pre> was not emptied: %q", got)
+	}
+}
+
+func TestBlankIndentedLines_NoOpWhenAlreadyClean(t *testing.T) {
+	html := "<head>\n  <title>x</title>\n\n</head>"
+	if got := blankIndentedLines(html); got != html {
+		t.Errorf("modified already-clean HTML\ngot:  %q\nwant: %q", got, html)
 	}
 }

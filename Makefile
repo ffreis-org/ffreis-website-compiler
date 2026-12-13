@@ -3,6 +3,15 @@ SHELL := /bin/bash
 CONTAINER_COMMAND ?= podman
 GOFMT ?= gofmt
 GOLANGCI_LINT ?= golangci-lint
+# GOLANGCI_LINT_VERSION must match .pre-commit-config.yaml's golangci-lint rev.
+# This repo runs golangci-lint through two independent local paths — lefthook's
+# `lint` hook (this Makefile target, against whatever is on PATH) and
+# pre-commit-compat's own isolated pre-commit-managed build — and a version
+# mismatch between them silently produces two different sets of findings
+# (seen directly: a gosec G115 case the two versions disagreed on). `lint`
+# below checks the PATH binary against this pin instead of trusting
+# `command -v` alone, so a drift is a loud failure instead of a silent one.
+GOLANGCI_LINT_VERSION := v2.11.4
 GITLEAKS ?= gitleaks
 GOVULNCHECK ?= govulncheck
 # NOTE: this was `?= 90` but that number was never real — `coverage-gate` was
@@ -14,7 +23,13 @@ GOVULNCHECK ?= govulncheck
 # — sit at ~59-64%; several internal/*cmd packages have zero tests). Set to
 # a real, currently-passing ratchet baseline instead of an unenforced
 # aspirational number; raise it as buildcmd/sitegen get more test coverage.
-COVERAGE_MIN ?= 55
+# Ratcheted 55 -> 68 after backfilling internal/pagination (0%->100%),
+# internal/validatesanitycmd (0%->84.7%, incl. its checks.d script-execution
+# surface) and internal/servecmd (11.9%->86.8%). Measured whole-module total
+# went 63.0% -> 69.3%; floor set a couple points under that measured total,
+# not above it — keep this pattern: never move COVERAGE_MIN past what
+# `make test`'s own coverage run actually achieves.
+COVERAGE_MIN ?= 68
 INTEGRATION_COVERAGE_MIN ?= 75
 
 LEFTHOOK_VERSION ?= 1.7.10
@@ -43,9 +58,9 @@ DIST_DIR ?= dist
 EXAMPLE_ROOT := examples/hello-world
 EXAMPLE_DIST := $(EXAMPLE_ROOT)/dist
 
-.PHONY: mutation-test mutation fuzz help info install build build-all build-inline build-no-assets serve \
+.PHONY: mutation-test mutation fuzz help info install version build build-all build-inline build-no-assets serve \
 	example-build clean clean-example container-build docker-build ci-list \
-	fmt fmt-check lint test test-race coverage-gate integration-coverage-gate smoke-check quality-gates \
+	fmt fmt-check lint lint-instructions check-toolchain test test-race coverage-gate integration-coverage-gate smoke-check quality-gates \
 	validate plan \
 	secrets-scan-staged hook-generated-drift \
 	lefthook-bootstrap lefthook-install lefthook-run lefthook
@@ -76,8 +91,19 @@ info: ## Print effective variables
 	@echo "WEBSITE_COMPILER_BUILDER_IMAGE=$(WEBSITE_COMPILER_BUILDER_IMAGE)"
 	@echo "WEBSITE_COMPILER_RUNTIME_IMAGE=$(WEBSITE_COMPILER_RUNTIME_IMAGE)"
 
-install: ## Install website-compiler in GOPATH/bin
-	go install ./cmd/website-compiler
+# VERSION stamps the binary's `version` output. `git describe` is used rather
+# than Go's own -buildvcs stamping because -buildvcs reports a stale commit when
+# built from a linked git worktree, while git describe stays correct there. The
+# fallback keeps `make install` working outside a tagged checkout (or outside git
+# entirely, e.g. a container build) instead of failing the target.
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
+VERSION_LDFLAGS := -X ffreis-website-compiler/internal/versioncmd.Version=$(VERSION)
+
+install: ## Install website-compiler in GOPATH/bin (version-stamped from git describe)
+	go install -ldflags "$(VERSION_LDFLAGS)" ./cmd/website-compiler
+
+version: ## Print the capability manifest this working tree would report
+	@go run -buildvcs=true -ldflags "$(VERSION_LDFLAGS)" ./cmd/website-compiler version --json
 
 # scan-fix(lefthook:release-tier): platform-standards' lefthook/go.yml release
 # tier requires `make build-all` unconditionally (no graceful skip). This repo
@@ -127,8 +153,21 @@ fmt-check: ## Fail if Go files are not gofmt-formatted
 	fi
 
 lint: ## Run golangci-lint
-	@command -v $(GOLANGCI_LINT) >/dev/null 2>&1 || (echo "Missing tool: $(GOLANGCI_LINT). Install with: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest" && exit 1)
+	@command -v $(GOLANGCI_LINT) >/dev/null 2>&1 || (echo "Missing tool: $(GOLANGCI_LINT). Install with: go install github.com/golangci/golangci-lint/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)" && exit 1)
+	@got="$$($(GOLANGCI_LINT) version 2>&1 | grep -oE 'version [0-9]+\.[0-9]+\.[0-9]+' | awk '{print $$2}')"; \
+	want="$$(echo $(GOLANGCI_LINT_VERSION) | sed 's/^v//')"; \
+	if [ "$$got" != "$$want" ]; then \
+		echo "golangci-lint version mismatch: PATH has v$$got, this repo pins $(GOLANGCI_LINT_VERSION) (see .pre-commit-config.yaml, kept in sync with GOLANGCI_LINT_VERSION above)."; \
+		echo "Install the pinned version with: go install github.com/golangci/golangci-lint/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)"; \
+		exit 1; \
+	fi
 	$(GOLANGCI_LINT) run
+
+lint-instructions: ## Verify the AGENTS.md rules/reference split hasn't silently dropped a rule
+	@bash scripts/check-instructions.sh
+
+check-toolchain: ## Fail if go.mod's toolchain pin isn't the latest patch of its branch
+	@bash scripts/check-toolchain-freshness.sh go.mod
 
 validate: ## Static analysis and compilation check (go vet + build)
 	go vet ./...

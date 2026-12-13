@@ -22,8 +22,14 @@ const (
 	fileSiteContractYAML = "site.contract.yaml"
 	fileSiteYAML         = "site.yaml"
 	fileAgendaGoHTML     = "agenda.gohtml"
-	fileAgendaHTML       = "agenda.html"
 	fileIndexHTML        = "index.html"
+
+	// keyRecaptchaSiteKey is the site-data key -recaptcha-site-key overrides;
+	// prodRecaptchaKey stands in for the value a data repo commits and
+	// testRecaptchaKey for the per-environment value the flag passes instead.
+	keyRecaptchaSiteKey = "recaptcha_site_key"
+	prodRecaptchaKey    = "prod-key-from-site-data"
+	testRecaptchaKey    = "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"
 
 	mainCSSContent   = "body { color: #000; }\n"
 	buildRunFailed   = "build run failed: %v"
@@ -33,6 +39,13 @@ const (
 	stdLayoutTmpl = `{{define "layout"}}<!doctype html><html><head>{{template "head" .}}</head><body>{{template "page" .}}</body></html>{{end}}`
 	stdHeadTmpl   = `{{define "head"}}<link rel="stylesheet" href="/css/main.css">{{end}}`
 )
+
+// fileAgendaHTML is where the `agenda` page is WRITTEN — a directory index, not
+// `agenda.html`. Every page but the index is emitted this way, so a test reading
+// a page's output joins this rather than a bare filename. A var rather than a
+// const because the separator comes from filepath.Join; `fileAgendaGoHTML` above
+// is the separate INPUT template name and is unaffected.
+var fileAgendaHTML = filepath.Join("agenda", "index.html")
 
 func TestRun_GeneratesHelloWorldOutput(t *testing.T) {
 	websiteRoot, err := filepath.Abs(filepath.Join("..", "..", "examples", "hello-world"))
@@ -122,7 +135,7 @@ listings:
 
 	// The internal "listing" template itself must not produce a standalone
 	// /listing.html page.
-	if _, err := os.Stat(filepath.Join(outDir, "listing.html")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(outDir, "listing", "index.html")); !os.IsNotExist(err) {
 		t.Fatalf("expected internal listing template to be excluded from direct output, got err=%v", err)
 	}
 
@@ -147,6 +160,233 @@ listings:
 		if !strings.Contains(string(sitemapRaw), wantURL) {
 			t.Fatalf("expected sitemap.xml to contain %s, got %s", wantURL, string(sitemapRaw))
 		}
+	}
+}
+
+// setupListingsSectionTestSite builds a website root with:
+//   - a "listing" internal detail template (per PR #99's -listings-file flow),
+//   - a "listings" hub page that renders the raw siteData["listings"] count
+//     (mirroring casaboa's pre-PR#99 window.CASABOA_LISTINGS grid page),
+//   - an "index" home page with its own carousel block reading the same
+//     siteData["listings"] key, standing in for a home-page preview that is
+//     NOT dropped when the listings section is disabled,
+//   - raw site data that already declares a "listings" entry directly (the
+//     stale, pre-existing data a real site's checked-in site-data YAML would
+//     carry independent of -listings-file), and
+//   - a sitemap.yaml declaring a static "/listings/" URL, so the section's
+//     hub page has a sitemap entry beyond the per-item detail pages.
+//
+// Returns the website root and a temp -listings-file path with two items.
+func setupListingsSectionTestSite(t *testing.T) (websiteRoot, listingsPath string) {
+	t.Helper()
+	websiteRoot = newTestWebsiteRoot(t)
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(websiteRoot, "src", "assets", "css", fileMainCSS): mainCSSContent,
+		filepath.Join(websiteRoot, "src", "data", fileSiteYAML): `pages:
+  listing:
+    internal: true
+listings:
+  - id: stale-carousel-item
+    title: Stale Carousel Item
+`,
+		filepath.Join(websiteRoot, "src", "data", fileSiteContractYAML):            "",
+		filepath.Join(websiteRoot, "src", "templates", "pages", "listing.gohtml"):  `{{define "page"}}<main data-listing-id="{{dig .CurrentListing "id"}}"><h1>{{dig .CurrentListing "title"}}</h1></main>{{end}}`,
+		filepath.Join(websiteRoot, "src", "templates", "pages", "listings.gohtml"): `{{define "page"}}<main data-listings-count="{{len .SiteData.listings}}">Listings Hub</main>{{end}}`,
+		filepath.Join(websiteRoot, "src", "templates", "pages", "index.gohtml"):    `{{define "page"}}<main><div class="carousel" data-count="{{len .SiteData.listings}}"></div></main>{{end}}`,
+		filepath.Join(websiteRoot, "sitemap.yaml"): `base_url: https://example.com
+urls:
+  - path: /
+  - path: /listings/
+`,
+	})
+
+	listingsPath = filepath.Join(t.TempDir(), "listings.yaml")
+	testutil.WriteFiles(t, map[string]string{
+		listingsPath: `
+listings:
+  - id: test-listing-1
+    title: "Test Listing One"
+    price: "$100"
+  - id: test-listing-2
+    title: "Test Listing Two"
+    price: "$200"
+`,
+	})
+	return websiteRoot, listingsPath
+}
+
+// TestRun_ListingsSectionEnabled_KeepsHubPageSitemapEntryAndCarouselData is the
+// contrast case for TestRun_DisablingListingsSection_Removes...: with the
+// listings section left enabled (the default), the hub page, its sitemap
+// entries, and the carousel data must all be present.
+func TestRun_ListingsSectionEnabled_KeepsHubPageSitemapEntryAndCarouselData(t *testing.T) {
+	websiteRoot, listingsPath := setupListingsSectionTestSite(t)
+	outDir := t.TempDir()
+
+	if err := Run([]string{
+		flagWebsiteRoot, websiteRoot,
+		flagOut, outDir,
+		"-listings-file", listingsPath,
+	}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	mustStat(t, filepath.Join(outDir, "listings", "index.html"))
+
+	index := mustReadFile(t, filepath.Join(outDir, fileIndexHTML))
+	if !strings.Contains(string(index), `data-count="2"`) {
+		t.Fatalf("expected home carousel to show the 2 loaded listings, got %s", string(index))
+	}
+
+	sitemapRaw := mustReadFile(t, filepath.Join(outDir, "sitemap.xml"))
+	for _, wantURL := range []string{"/listings/", "/listings/test-listing-1/", "/listings/test-listing-2/"} {
+		if !strings.Contains(string(sitemapRaw), wantURL) {
+			t.Fatalf("expected sitemap.xml to contain %s, got %s", wantURL, string(sitemapRaw))
+		}
+	}
+}
+
+// TestRun_DisablingListingsSection_RemovesHubPageSitemapEntryAndCarouselData
+// proves that -disable-sections=listings fully hides the listings section:
+// (a) the listings hub page itself is dropped, (b) every /listings/ sitemap
+// entry (static and per-item) is dropped, and (c) no stale carousel data
+// (siteData["listings"] predating -listings-file) leaks into a page that
+// survives the drop, such as the home page.
+func TestRun_DisablingListingsSection_RemovesHubPageSitemapEntryAndCarouselData(t *testing.T) {
+	websiteRoot, listingsPath := setupListingsSectionTestSite(t)
+	outDir := t.TempDir()
+
+	if err := Run([]string{
+		flagWebsiteRoot, websiteRoot,
+		flagOut, outDir,
+		"-listings-file", listingsPath,
+		"-disable-sections", "listings",
+	}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	// (a) the listings hub page itself must not be generated.
+	if _, err := os.Stat(filepath.Join(outDir, "listings", "index.html")); !os.IsNotExist(err) {
+		t.Errorf("expected listings hub page to be dropped when the section is disabled, got err=%v", err)
+	}
+
+	// (b) no /listings/ URL — static or per-item detail — should reach sitemap.xml.
+	sitemapRaw := mustReadFile(t, filepath.Join(outDir, "sitemap.xml"))
+	for _, unwantedURL := range []string{"/listings/", "/listings/test-listing-1/", "/listings/test-listing-2/"} {
+		if strings.Contains(string(sitemapRaw), unwantedURL) {
+			t.Errorf("expected sitemap.xml NOT to contain %s when listings is disabled, got %s", unwantedURL, string(sitemapRaw))
+		}
+	}
+
+	// (c) stale carousel data must not leak into the home page.
+	index := mustReadFile(t, filepath.Join(outDir, fileIndexHTML))
+	if !strings.Contains(string(index), `data-count="0"`) {
+		t.Fatalf("expected disabled listings section to leave no stale carousel data on the home page, got %s", string(index))
+	}
+}
+
+// TestInjectRecaptchaSiteKey covers the three states -recaptcha-site-key can be
+// in. The injector runs after contract validation (loadOptionalContent), so all
+// that is in play here is the already-merged site-data map: an empty flag must
+// leave the data repo's own value alone, and a non-empty one must win over it
+// whether or not the merged layers produced a value at all.
+func TestInjectRecaptchaSiteKey(t *testing.T) {
+	const dataRepoKey = "key-from-data-repo"
+
+	t.Run("empty key leaves the site-data value in place", func(t *testing.T) {
+		sd := map[string]any{keyRecaptchaSiteKey: dataRepoKey}
+		injectRecaptchaSiteKey(sd, "")
+		if got := sd[keyRecaptchaSiteKey]; got != dataRepoKey {
+			t.Errorf("recaptcha_site_key = %v, want the untouched site-data value %q", got, dataRepoKey)
+		}
+	})
+
+	t.Run("empty key adds nothing when site data declares none", func(t *testing.T) {
+		sd := map[string]any{}
+		injectRecaptchaSiteKey(sd, "")
+		if got, ok := sd[keyRecaptchaSiteKey]; ok {
+			t.Errorf("expected no recaptcha_site_key entry to be created, got %v", got)
+		}
+	})
+
+	t.Run("non-empty key overwrites the merged site-data value", func(t *testing.T) {
+		sd := map[string]any{keyRecaptchaSiteKey: dataRepoKey, "other": "untouched"}
+		injectRecaptchaSiteKey(sd, "key-from-flag")
+		if got := sd[keyRecaptchaSiteKey]; got != "key-from-flag" {
+			t.Errorf("recaptcha_site_key = %v, want the flag override %q", got, "key-from-flag")
+		}
+		if got := sd["other"]; got != "untouched" {
+			t.Errorf("unrelated site-data entry = %v, want it left alone", got)
+		}
+	})
+
+	t.Run("non-empty key sets the value when site data declares none", func(t *testing.T) {
+		sd := map[string]any{}
+		injectRecaptchaSiteKey(sd, "key-from-flag")
+		if got := sd[keyRecaptchaSiteKey]; got != "key-from-flag" {
+			t.Errorf("recaptcha_site_key = %v, want the flag override %q", got, "key-from-flag")
+		}
+	})
+}
+
+// setupRecaptchaSiteDataTestSite builds a website root whose checked-in site
+// data already declares a recaptcha_site_key (standing in for the data repo's
+// production key) and whose single page renders it, so a build can be observed
+// to ship one key or the other.
+func setupRecaptchaSiteDataTestSite(t *testing.T) string {
+	t.Helper()
+	websiteRoot := newTestWebsiteRoot(t)
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(websiteRoot, "src", "assets", "css", fileMainCSS): mainCSSContent,
+		filepath.Join(websiteRoot, "src", "data", fileSiteYAML):         "recaptcha_site_key: " + prodRecaptchaKey + "\n",
+		filepath.Join(websiteRoot, "src", "data", fileSiteContractYAML): "",
+		filepath.Join(websiteRoot, "src", "templates", "pages", fileAgendaGoHTML): `{{define "page"}}` +
+			`<main data-recaptcha="{{.SiteData.recaptcha_site_key}}">agenda</main>{{end}}`,
+	})
+	return websiteRoot
+}
+
+// TestRun_RecaptchaSiteKeyFlag_OverridesRenderedSiteDataValue is the end-to-end
+// half: the key the flag passes, not the one the data repo committed, is what
+// reaches the rendered HTML.
+func TestRun_RecaptchaSiteKeyFlag_OverridesRenderedSiteDataValue(t *testing.T) {
+	websiteRoot := setupRecaptchaSiteDataTestSite(t)
+	outDir := t.TempDir()
+
+	if err := Run([]string{
+		flagWebsiteRoot, websiteRoot,
+		flagOut, outDir,
+		"-recaptcha-site-key", testRecaptchaKey,
+	}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	rendered := string(mustReadFile(t, filepath.Join(outDir, fileAgendaHTML)))
+	if !strings.Contains(rendered, `data-recaptcha="`+testRecaptchaKey+`"`) {
+		t.Errorf("expected the -recaptcha-site-key value in the rendered page, got %s", rendered)
+	}
+	if strings.Contains(rendered, prodRecaptchaKey) {
+		t.Errorf("expected the site-data key to be overridden, but it still reached the page: %s", rendered)
+	}
+}
+
+// TestRun_WithoutRecaptchaSiteKeyFlag_KeepsSiteDataValue is the contrast case:
+// with the flag absent the data repo's own value is what ships, so the override
+// cannot silently blank a production key.
+func TestRun_WithoutRecaptchaSiteKeyFlag_KeepsSiteDataValue(t *testing.T) {
+	websiteRoot := setupRecaptchaSiteDataTestSite(t)
+	outDir := t.TempDir()
+
+	if err := Run([]string{
+		flagWebsiteRoot, websiteRoot,
+		flagOut, outDir,
+	}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	rendered := string(mustReadFile(t, filepath.Join(outDir, fileAgendaHTML)))
+	if !strings.Contains(rendered, `data-recaptcha="`+prodRecaptchaKey+`"`) {
+		t.Errorf("expected the site-data recaptcha key to survive an unflagged build, got %s", rendered)
 	}
 }
 
@@ -574,6 +814,44 @@ func mustReadFile(t *testing.T, path string) []byte {
 		t.Fatalf("reading %s: %v", path, err)
 	}
 	return raw
+}
+
+// buildDevDataPayload should stay consistent with sectionTable: a section's
+// items only appear in the -dev-data payload while sectionEnabled agrees that
+// section is on.
+func TestBuildDevDataPayload_IncludesListingsWhenSectionEnabled(t *testing.T) {
+	opts := buildOptions{devData: true, contentSource: "mock"}
+	content := &optionalContent{
+		listings: []map[string]any{{"id": "l1", "title": "Listing One"}},
+	}
+
+	got := buildDevDataPayload(opts, map[string]any{}, content)
+	if !strings.Contains(got, `"listings":[{"id":"l1","langs":null}]`) {
+		t.Fatalf("expected listings entry in dev data payload, got %s", got)
+	}
+}
+
+func TestBuildDevDataPayload_OmitsListingsWhenSectionDisabled(t *testing.T) {
+	opts := buildOptions{devData: true, contentSource: "mock"}
+	siteData := map[string]any{"sections": map[string]any{"listings": false}}
+	content := &optionalContent{
+		listings: []map[string]any{{"id": "l1", "title": "Listing One"}},
+	}
+
+	got := buildDevDataPayload(opts, siteData, content)
+	if strings.Contains(got, "l1") {
+		t.Fatalf("expected listings to be omitted from dev data payload when section is disabled, got %s", got)
+	}
+	if !strings.Contains(got, `"listings":null`) {
+		t.Fatalf(`expected "listings":null in dev data payload when section is disabled, got %s`, got)
+	}
+}
+
+func TestBuildDevDataPayload_EmptyWhenDevDataFlagOff(t *testing.T) {
+	got := buildDevDataPayload(buildOptions{devData: false}, map[string]any{}, &optionalContent{})
+	if got != "" {
+		t.Fatalf("expected empty payload when -dev-data is off, got %s", got)
+	}
 }
 
 func mustStat(t *testing.T, path string) {

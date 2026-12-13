@@ -28,12 +28,12 @@ type Result struct {
 }
 
 func Validate(assetsRoot string, renderedPages map[string]string) (Result, error) {
-	allCSS, allJS, err := collectLocalAssets(assetsRoot)
+	allCSS, allJS, realPaths, err := collectLocalAssets(assetsRoot)
 	if err != nil {
 		return Result{}, err
 	}
 
-	used, queue, err := collectInitialUsedAssets(renderedPages)
+	used, queue, err := collectInitialUsedAssets(renderedPages, allCSS)
 	if err != nil {
 		return Result{}, err
 	}
@@ -43,6 +43,8 @@ func Validate(assetsRoot string, renderedPages map[string]string) (Result, error
 		return Result{}, err
 	}
 
+	used = resolveAliasedUsed(allCSS, allJS, used, realPaths)
+
 	result := buildResult(allCSS, allJS, used, missing)
 	if err := validateResult(result); err != nil {
 		return result, err
@@ -50,9 +52,45 @@ func Validate(assetsRoot string, renderedPages map[string]string) (Result, error
 	return result, nil
 }
 
-func collectInitialUsedAssets(renderedPages map[string]string) (used map[string]struct{}, queue []string, err error) {
+// LocalStylesheetHrefs returns the local (non-external, non-data) stylesheet
+// hrefs referenced by a single rendered page's own <link rel="stylesheet">
+// tags, in source order. Unlike Validate (which checks file-level reachability
+// across the whole site), this scopes to one page's own markup -- used by
+// cssusage to know which sheets a given page actually loads before checking
+// whether that page's rendered output uses any of their rules.
+func LocalStylesheetHrefs(html string) ([]string, error) {
+	var hrefs []string
+	for _, match := range stylesheetTagRE.FindAllStringSubmatch(html, -1) {
+		if len(match) < 2 {
+			continue
+		}
+		relPath, local, err := normalizeHTMLAssetRef(match[1])
+		if err != nil {
+			return nil, fmt.Errorf("normalizing asset reference %q: %w", match[1], err)
+		}
+		if !local || filepath.Ext(relPath) != ".css" {
+			continue
+		}
+		hrefs = append(hrefs, relPath)
+	}
+	return hrefs, nil
+}
+
+func collectInitialUsedAssets(renderedPages map[string]string, allCSS map[string]struct{}) (used map[string]struct{}, queue []string, err error) {
 	used = make(map[string]struct{})
 	queue = make([]string, 0)
+
+	// Both call sites below only ever pass a non-empty relPath: the HTML-ref
+	// loop filters to isCSSOrJS (impossible for ""), and the per-page-stylesheet
+	// call only fires when allCSS contains the path (never "" — every entry
+	// comes from an actual file on disk).
+	markUsed := func(relPath string) {
+		if _, seen := used[relPath]; seen {
+			return
+		}
+		used[relPath] = struct{}{}
+		queue = append(queue, relPath)
+	}
 
 	for pageName, html := range renderedPages {
 		for _, ref := range collectHTMLRefs(html) {
@@ -60,21 +98,40 @@ func collectInitialUsedAssets(renderedPages map[string]string) (used map[string]
 			if err != nil {
 				return nil, nil, fmt.Errorf("normalizing asset reference %q in %s: %w", ref, pageName, err)
 			}
-			if !local {
+			if !local || !isCSSOrJS(relPath) {
 				continue
 			}
-			if !isCSSOrJS(relPath) {
-				continue
-			}
-			if _, seen := used[relPath]; seen {
-				continue
-			}
-			used[relPath] = struct{}{}
-			queue = append(queue, relPath)
+			markUsed(relPath)
+		}
+
+		// transformPage injects css/pages/<pageName>.css into <head> (when the
+		// file exists) AFTER this function runs — renderedPages here is the
+		// pre-transform HTML, so that <link> tag is never in it to scan for.
+		// Mark the conventional path used directly instead of re-deriving the
+		// same "page name -> optional per-page stylesheet" rule a second way.
+		// Only when allCSS actually has the file: queueing a NONEXISTENT path
+		// here (unlike a used-but-absent entry with no queue effect) would
+		// make expandImportedAssets treat it as a genuinely missing
+		// reference and hard-fail the build for every page that simply has
+		// no per-page stylesheet.
+		perPage := perPageStylesheetRelPath(pageName)
+		if _, exists := allCSS[perPage]; exists {
+			markUsed(perPage)
 		}
 	}
 
 	return used, queue, nil
+}
+
+// perPageStylesheetRelPath mirrors buildcmd's injectPerPageStylesheet
+// convention (css/pages/<pageName>.css) so this validator and the actual
+// injection logic can never silently drift apart — if the convention ever
+// changes, both call sites break the same way instead of one going stale.
+func perPageStylesheetRelPath(pageName string) string {
+	if pageName == "" {
+		return ""
+	}
+	return "css/pages/" + pageName + ".css"
 }
 
 func isCSSOrJS(relPath string) bool {
@@ -152,6 +209,15 @@ func buildResult(allCSS, allJS map[string]struct{}, used map[string]struct{}, mi
 }
 
 func validateResult(result Result) error {
+	return FormatIssues(result)
+}
+
+// FormatIssues renders a Result's MissingRef/UnusedCSS/UnusedJS entries as a
+// single error, in the same format Validate itself fails the build with —
+// or nil if the result has none of the three. Exported so a caller that
+// post-processes a Result (e.g. buildcmd filtering out deliberately-ignored
+// paths via -assets-ignore) can report the same way on what's left.
+func FormatIssues(result Result) error {
 	errs := make([]string, 0, len(result.MissingRef)+len(result.UnusedCSS)+len(result.UnusedJS))
 	for _, relPath := range result.MissingRef {
 		errs = append(errs, fmt.Sprintf("missing local asset reference: %s", relPath))
@@ -168,10 +234,21 @@ func validateResult(result Result) error {
 	return errors.New(strings.Join(errs, "; "))
 }
 
-func collectLocalAssets(assetsRoot string) (map[string]struct{}, map[string]struct{}, error) {
-	allCSS := make(map[string]struct{})
-	allJS := make(map[string]struct{})
-	err := filepath.WalkDir(assetsRoot, func(path string, d os.DirEntry, walkErr error) error {
+// collectLocalAssets also returns realPaths, mapping every discovered nominal
+// relative path to its symlink-resolved relative path (identical to the
+// nominal path for a real file). WalkDir never follows a directory symlink
+// into a different subtree, but a *file* symlink is still visited at its own
+// nominal path -- a site organizing several pages' shared CSS as one real
+// file under css/pages/_shared/ plus a symlink per page (rather than
+// duplicating the content) ends up with two distinct nominal paths for what
+// is, on disk, the same bytes. realPaths lets resolveAliasedUsed recognize
+// that and avoid flagging the real file as unused just because only its
+// symlink aliases were ever directly referenced.
+func collectLocalAssets(assetsRoot string) (allCSS, allJS map[string]struct{}, realPaths map[string]string, err error) {
+	allCSS = make(map[string]struct{})
+	allJS = make(map[string]struct{})
+	realPaths = make(map[string]string)
+	walkErr := filepath.WalkDir(assetsRoot, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -182,9 +259,9 @@ func collectLocalAssets(assetsRoot string) (map[string]struct{}, map[string]stru
 		if ext != ".css" && ext != ".js" {
 			return nil
 		}
-		relPath, err := filepath.Rel(assetsRoot, path)
-		if err != nil {
-			return err
+		relPath, relErr := filepath.Rel(assetsRoot, path)
+		if relErr != nil {
+			return relErr
 		}
 		normalized := filepath.ToSlash(relPath)
 		if ext == ".css" {
@@ -192,12 +269,60 @@ func collectLocalAssets(assetsRoot string) (map[string]struct{}, map[string]stru
 		} else {
 			allJS[normalized] = struct{}{}
 		}
+		realPaths[normalized] = resolveRealRelPath(assetsRoot, path, normalized)
 		return nil
 	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("walking assets root %s: %w", assetsRoot, err)
+	if walkErr != nil {
+		return nil, nil, nil, fmt.Errorf("walking assets root %s: %w", assetsRoot, walkErr)
 	}
-	return allCSS, allJS, nil
+	return allCSS, allJS, realPaths, nil
+}
+
+// resolveRealRelPath returns path's symlink-resolved location, relative to
+// assetsRoot and slash-normalized, so two nominal paths that are really the
+// same file on disk (one of them reached through a symlink) group under one
+// key. Falls back to the nominal path itself if the symlink can't be
+// resolved, or resolves outside assetsRoot entirely -- either case should
+// stand alone rather than silently merge into some other file's group.
+func resolveRealRelPath(assetsRoot, path, normalized string) string {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return normalized
+	}
+	rel, err := filepath.Rel(assetsRoot, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return normalized
+	}
+	return filepath.ToSlash(rel)
+}
+
+// resolveAliasedUsed expands used so that if any nominal path aliasing a
+// given real file (per realPaths, from collectLocalAssets) is referenced,
+// every other nominal path resolving to that same real file counts as used
+// too -- see collectLocalAssets' own comment for why this aliasing is a
+// real, intentional asset-organization pattern rather than something to
+// warn about.
+func resolveAliasedUsed(allCSS, allJS map[string]struct{}, used map[string]struct{}, realPaths map[string]string) map[string]struct{} {
+	aliasesByReal := make(map[string][]string)
+	for nominal := range allCSS {
+		aliasesByReal[realPaths[nominal]] = append(aliasesByReal[realPaths[nominal]], nominal)
+	}
+	for nominal := range allJS {
+		aliasesByReal[realPaths[nominal]] = append(aliasesByReal[realPaths[nominal]], nominal)
+	}
+
+	expanded := make(map[string]struct{}, len(used))
+	for nominal := range used {
+		expanded[nominal] = struct{}{}
+		real, tracked := realPaths[nominal]
+		if !tracked {
+			continue
+		}
+		for _, alias := range aliasesByReal[real] {
+			expanded[alias] = struct{}{}
+		}
+	}
+	return expanded
 }
 
 func collectHTMLRefs(doc string) []string {

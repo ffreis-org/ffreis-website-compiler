@@ -1,7 +1,9 @@
 package buildcmd
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -498,6 +500,237 @@ func TestReadAsset_AbsoluteLeadingSlashNormalized(t *testing.T) {
 	}
 }
 
+// ── fingerprintManifestIcons ──────────────────────────────────────────────────
+
+func TestFingerprintManifestIcons_RewritesIconSrc(t *testing.T) {
+	dir := newFingerprintDir(t, map[string]string{"images/logo-256.png": "pngdata"})
+	manifest := []byte(`{"name":"App","icons":[{"src":"/images/logo-256.png","sizes":"256x256","type":"image/png"}]}`)
+	toCopy := make(map[string]string)
+
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(string(got), `"src":"/images/logo-256.png"`) {
+		t.Errorf("expected icon src fingerprinted, got: %s", got)
+	}
+	hash := assetContentHash([]byte("pngdata"))
+	if !strings.Contains(string(got), hash) {
+		t.Errorf("expected hash %q in rewritten manifest, got: %s", hash, got)
+	}
+	if len(toCopy) != 1 {
+		t.Fatalf("expected 1 toCopy entry, got %d: %v", len(toCopy), toCopy)
+	}
+	for hashed, orig := range toCopy {
+		if orig != "images/logo-256.png" {
+			t.Errorf("expected original=images/logo-256.png, got %q", orig)
+		}
+		if !strings.Contains(hashed, hash) {
+			t.Errorf("expected hash %q in hashed path %q", hash, hashed)
+		}
+	}
+}
+
+func TestFingerprintManifestIcons_MultipleIconsAllRewritten(t *testing.T) {
+	dir := newFingerprintDir(t, map[string]string{
+		"images/logo-192.png": "small",
+		"images/logo-512.png": "large",
+	})
+	manifest := []byte(`{"icons":[
+		{"src":"/images/logo-192.png","sizes":"192x192"},
+		{"src":"/images/logo-512.png","sizes":"512x512"}
+	]}`)
+	toCopy := make(map[string]string)
+
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(toCopy) != 2 {
+		t.Fatalf("expected 2 toCopy entries, got %d: %v", len(toCopy), toCopy)
+	}
+	for _, want := range []string{assetContentHash([]byte("small")), assetContentHash([]byte("large"))} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("expected hash %q in output, got: %s", want, got)
+		}
+	}
+}
+
+func TestFingerprintManifestIcons_NoIconsKeyLeftByteForByteUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	manifest := []byte(`{"name":"Example"}`)
+	toCopy := make(map[string]string)
+
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if string(got) != string(manifest) {
+		t.Errorf("expected byte-for-byte unchanged output for a manifest with no icons key, got: %s", got)
+	}
+	if len(toCopy) != 0 {
+		t.Errorf("expected empty toCopy, got %v", toCopy)
+	}
+}
+
+func TestFingerprintManifestIcons_EmptyIconsArrayIsNoop(t *testing.T) {
+	dir := t.TempDir()
+	manifest := []byte(`{"name":"Example","icons":[]}`)
+	toCopy := make(map[string]string)
+
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if string(got) != string(manifest) {
+		t.Errorf("expected unchanged output for an empty icons array, got: %s", got)
+	}
+}
+
+func TestFingerprintManifestIcons_NonArrayIconsIsNoop(t *testing.T) {
+	dir := t.TempDir()
+	manifest := []byte(`{"name":"Example","icons":"not-an-array"}`)
+	toCopy := make(map[string]string)
+
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if string(got) != string(manifest) {
+		t.Errorf("expected unchanged output for malformed icons field, got: %s", got)
+	}
+}
+
+func TestFingerprintManifestIcons_InvalidJSONLeftUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	manifest := []byte(`{not valid json`)
+	toCopy := make(map[string]string)
+
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if string(got) != string(manifest) {
+		t.Errorf("expected invalid JSON left unchanged, got: %s", got)
+	}
+}
+
+func TestFingerprintManifestIcons_EmptyManifestLeftUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	toCopy := make(map[string]string)
+
+	got, err := fingerprintManifestIcons([]byte{}, dir, "", "site.webmanifest", toCopy, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("expected empty manifest to stay empty, got: %s", got)
+	}
+}
+
+func TestFingerprintManifestIcons_IconMissingSrcFieldSkipped(t *testing.T) {
+	dir := t.TempDir()
+	manifest := []byte(`{"icons":[{"sizes":"192x192"}]}`)
+	toCopy := make(map[string]string)
+
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if string(got) != string(manifest) {
+		t.Errorf("expected manifest unchanged when no icon has a src, got: %s", got)
+	}
+	if len(toCopy) != 0 {
+		t.Errorf("expected empty toCopy, got %v", toCopy)
+	}
+}
+
+func TestFingerprintManifestIcons_MissingAssetLeftAsIs(t *testing.T) {
+	dir := t.TempDir()
+	manifest := []byte(`{"icons":[{"src":"/images/ghost.png"}]}`)
+	toCopy := make(map[string]string)
+
+	got, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(string(got), `/images/ghost.png`) {
+		t.Errorf("expected missing icon asset left unchanged, got: %s", got)
+	}
+	if len(toCopy) != 0 {
+		t.Errorf("expected empty toCopy for missing asset, got %v", toCopy)
+	}
+}
+
+func TestFingerprintManifestIcons_MissingAssetLogsWarning(t *testing.T) {
+	dir := t.TempDir()
+	manifest := []byte(`{"icons":[{"src":"/images/ghost.png"}]}`)
+	toCopy := make(map[string]string)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	if _, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, logger); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "site.webmanifest") || !strings.Contains(logged, "/images/ghost.png") {
+		t.Errorf("expected a warning naming the manifest and the unresolved src, got: %s", logged)
+	}
+}
+
+func TestFingerprintManifestIcons_ExternalAndDataURISrcNoWarning(t *testing.T) {
+	dir := t.TempDir()
+	manifest := []byte(`{"icons":[
+		{"src":"https://cdn.example.com/icon.png"},
+		{"src":"data:image/png;base64,abc"}
+	]}`)
+	toCopy := make(map[string]string)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	if _, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, logger); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if logBuf.Len() != 0 {
+		t.Errorf("expected no warning for external/data-URI icon srcs, got: %s", logBuf.String())
+	}
+}
+
+func TestFingerprintManifestIcons_BasePathPrependedToAbsoluteSrc(t *testing.T) {
+	dir := newFingerprintDir(t, map[string]string{"images/logo.png": "p"})
+	manifest := []byte(`{"icons":[{"src":"/images/logo.png"}]}`)
+	toCopy := make(map[string]string)
+
+	got, err := fingerprintManifestIcons(manifest, dir, "/en", "site.webmanifest", toCopy, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	hash := assetContentHash([]byte("p"))
+	wantSubstr := "/en/images/logo." + hash + ".png"
+	if !strings.Contains(string(got), wantSubstr) {
+		t.Errorf("expected %q in output, got: %s", wantSubstr, got)
+	}
+	// toCopy keys are on-disk paths (unprefixed), matching fingerprintLocalAssets.
+	for hashed := range toCopy {
+		if strings.HasPrefix(hashed, "en/") || strings.HasPrefix(hashed, "/en/") {
+			t.Errorf("toCopy key must not include base_path; got %q", hashed)
+		}
+	}
+}
+
+func TestFingerprintManifestIcons_SameIconTwiceHashedOnce(t *testing.T) {
+	dir := newFingerprintDir(t, map[string]string{"images/logo.png": "p"})
+	manifest := []byte(`{"icons":[{"src":"/images/logo.png","sizes":"192x192"},{"src":"/images/logo.png","sizes":"512x512"}]}`)
+	toCopy := make(map[string]string)
+
+	if _, err := fingerprintManifestIcons(manifest, dir, "", "site.webmanifest", toCopy, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(toCopy) != 1 {
+		t.Errorf("expected 1 deduplicated toCopy entry, got %d: %v", len(toCopy), toCopy)
+	}
+}
+
 // ── detectMimeType ────────────────────────────────────────────────────────────
 
 func TestDetectMimeType(t *testing.T) {
@@ -549,5 +782,106 @@ func TestWriteHashedAssets_WritesCorrectContent(t *testing.T) {
 	}
 	if string(written) != "body{color:red}" {
 		t.Errorf("expected original content in hashed file, got %q", written)
+	}
+}
+
+// ── deferred body stylesheets (the 404 bug) ──────────────────────────────────
+
+// TestFingerprintLocalAssets_FingerprintsStylesheetHref covers the documented
+// "move a stylesheet <link> into <body> to defer it" convention. The deferred
+// link stays external, so its href names a file — and only fingerprinted
+// copies are written to the output (copyStaticAssets deliberately does not
+// copy css/ wholesale), which meant the deferred path shipped a 404 with a
+// green build.
+func TestFingerprintLocalAssets_FingerprintsStylesheetHref(t *testing.T) {
+	dir := newFingerprintDir(t, map[string]string{
+		"css/widget.css": ".widget{color:red}",
+	})
+	html := `<html><body>` +
+		`<link rel="stylesheet" href="/css/widget.css" media="print" onload="this.media='all'">` +
+		`</body></html>`
+
+	got, toCopy, err := fingerprintLocalAssets(html, dir, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if strings.Contains(got, `href="/css/widget.css"`) {
+		t.Error("deferred stylesheet href was left un-fingerprinted — it will 404 in production")
+	}
+	want := assetContentHash([]byte(".widget{color:red}"))
+	if !strings.Contains(got, want) {
+		t.Errorf("expected content hash %q in the rewritten href, got: %s", want, got)
+	}
+	if len(toCopy) == 0 {
+		t.Fatal("stylesheet was not registered for copying — the file would never be written to dist")
+	}
+	// The media/onload attributes are what make the deferred pattern work;
+	// rewriting the href must not disturb them.
+	if !strings.Contains(got, `media="print"`) || !strings.Contains(got, `onload="this.media='all'"`) {
+		t.Errorf("deferred-loading attributes lost during fingerprinting: %s", got)
+	}
+}
+
+// TestFingerprintLocalAssets_FingerprintsNoscriptStylesheetTwin guards the
+// other half of the deferred pattern: deferLocalStylesheets emits a <noscript>
+// copy of the original tag, and a dead href there breaks exactly the
+// JS-disabled visitors the fallback exists for.
+func TestFingerprintLocalAssets_FingerprintsNoscriptStylesheetTwin(t *testing.T) {
+	dir := newFingerprintDir(t, map[string]string{
+		"css/widget.css": ".widget{color:red}",
+	})
+	html := `<html><body>` +
+		`<link rel="stylesheet" href="/css/widget.css" media="print" onload="this.media='all'">` +
+		"\n<noscript>" + `<link rel="stylesheet" href="/css/widget.css">` + `</noscript>` +
+		`</body></html>`
+
+	got, _, err := fingerprintLocalAssets(html, dir, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if strings.Contains(got, `href="/css/widget.css"`) {
+		t.Errorf("an un-fingerprinted stylesheet href survived (noscript twin): %s", got)
+	}
+	hash := assetContentHash([]byte(".widget{color:red}"))
+	if n := strings.Count(got, hash); n != 2 {
+		t.Errorf("expected both the deferred link and its noscript twin rewritten (2 hashed hrefs), got %d: %s", n, got)
+	}
+}
+
+// TestFingerprintLocalAssets_StylesheetHrefRespectsBasePath checks the
+// language-prefix case: a root-absolute href must gain the base path, the same
+// way every other root-absolute asset reference does.
+func TestFingerprintLocalAssets_StylesheetHrefRespectsBasePath(t *testing.T) {
+	dir := newFingerprintDir(t, map[string]string{
+		"css/widget.css": ".widget{color:red}",
+	})
+	html := `<html><body><link rel="stylesheet" href="/css/widget.css" media="print"></body></html>`
+
+	got, _, err := fingerprintLocalAssets(html, dir, "/en")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(got, `href="/en/css/widget.`) {
+		t.Errorf("expected the base path prepended to the rewritten stylesheet href, got: %s", got)
+	}
+}
+
+// TestFingerprintLocalAssets_LeavesExternalStylesheetAlone keeps CDN
+// stylesheets (e.g. a Google Fonts href) untouched.
+func TestFingerprintLocalAssets_LeavesExternalStylesheetAlone(t *testing.T) {
+	dir := newFingerprintDir(t, map[string]string{})
+	html := `<html><head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter"></head></html>`
+
+	got, toCopy, err := fingerprintLocalAssets(html, dir, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(got, `href="https://fonts.googleapis.com/css2?family=Inter"`) {
+		t.Errorf("external stylesheet href must be left unchanged, got: %s", got)
+	}
+	if len(toCopy) != 0 {
+		t.Errorf("external stylesheet must not be registered for copying, got %v", toCopy)
 	}
 }
