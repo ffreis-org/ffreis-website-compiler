@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.4.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.3.0...v2.4.0) (2026-12-13)
+
+
+### Features
+
+* **buildcmd:** opt-in srcset generation via resized lossy WebP variants ([#182](https://github.com/ffreis-org/ffreis-website-compiler/issues/182)) ([02a91bf](https://github.com/ffreis-org/ffreis-website-compiler/commit/02a91bf086e00eaf57cb73c2a25445f57bf32afb))
+* **content:** draft entries and labelled project links, salvaged from [#95](https://github.com/ffreis-org/ffreis-website-compiler/issues/95) ([#198](https://github.com/ffreis-org/ffreis-website-compiler/issues/198)) ([ca7fa22](https://github.com/ffreis-org/ffreis-website-compiler/commit/ca7fa22ab2347b08ab55c36b9c437d5d8fc041c5))
+* **conventions:** six SEO and Core Web Vitals rules ([#202](https://github.com/ffreis-org/ffreis-website-compiler/issues/202)) ([1e44c42](https://github.com/ffreis-org/ffreis-website-compiler/commit/1e44c42ef6d504b71f17fa7120a3ba8fad9a6667))
+* **fragments:** opt-in &lt;template&gt; fragment output mode for client-side-routed consumers ([#122](https://github.com/ffreis-org/ffreis-website-compiler/issues/122)) ([c90dd91](https://github.com/ffreis-org/ffreis-website-compiler/commit/c90dd914f2be600fa43904c260d82a4c5717a0d5))
+* **lqip:** configurable blur-up placeholders, and a preload for the LCP image ([#181](https://github.com/ffreis-org/ffreis-website-compiler/issues/181)) ([7945566](https://github.com/ffreis-org/ffreis-website-compiler/commit/7945566905cc77adaaeebf9e7976735f1c9c9c27))
+* **sections:** fail-closed section gates via a flag registry ([#199](https://github.com/ffreis-org/ffreis-website-compiler/issues/199)) ([7f9d956](https://github.com/ffreis-org/ffreis-website-compiler/commit/7f9d9567d3f98d936c7eaacd9ce5530171097e8b))
+
+
+### Bug Fixes
+
+* add ready_for_review to pull_request triggers ([#118](https://github.com/ffreis-org/ffreis-website-compiler/issues/118)) ([b96db19](https://github.com/ffreis-org/ffreis-website-compiler/commit/b96db191c97db0fc6ca0fa92eff23e082fc53cfa))
+* **buildcmd:** base-path-normalise data-authored navigational hrefs ([#146](https://github.com/ffreis-org/ffreis-website-compiler/issues/146)) ([18994d1](https://github.com/ffreis-org/ffreis-website-compiler/commit/18994d1c7aadef29beea101a7b9d962d09dd2d31))
+* **ci:** make the container build work — four stacked causes, one error message ([#196](https://github.com/ffreis-org/ffreis-website-compiler/issues/196)) ([980c654](https://github.com/ffreis-org/ffreis-website-compiler/commit/980c654fee0b43019200946b7eb5d8b3df99cea4))
+* **ci:** resolve the private seo-core dep, and un-starve the dark gates ([#186](https://github.com/ffreis-org/ffreis-website-compiler/issues/186)) ([73248b2](https://github.com/ffreis-org/ffreis-website-compiler/commit/73248b21f6b66842718a5a2a9041b63e6312d4bb))
+* **container:** mount absolute-path args outside the workspace dir ([#195](https://github.com/ffreis-org/ffreis-website-compiler/issues/195)) ([3b50238](https://github.com/ffreis-org/ffreis-website-compiler/commit/3b50238fce11a75d15cf7682cc1c21447ed2e901))
+* **container:** waive hadolint DL3008 on the runtime apt layer ([#194](https://github.com/ffreis-org/ffreis-website-compiler/issues/194)) ([ab5bfcb](https://github.com/ffreis-org/ffreis-website-compiler/commit/ab5bfcb72abe3f6122b1a02c9965ab40e4b87935))
+* two silent correctness bugs, salvaged from [#95](https://github.com/ffreis-org/ffreis-website-compiler/issues/95) ([#197](https://github.com/ffreis-org/ffreis-website-compiler/issues/197)) ([a480b87](https://github.com/ffreis-org/ffreis-website-compiler/commit/a480b8709b4fcee2968e75635d497147860ebcb4))
+
 ## [2.3.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.2.1...v2.3.0) (2026-12-12)
 
 
