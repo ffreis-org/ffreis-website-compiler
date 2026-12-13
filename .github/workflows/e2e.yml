@@ -19,11 +19,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # `go run ./cmd/build-static` transitively resolves the private
-  # github.com/ffreis-org/ffreis-seo-core module via internal/buildcmd -- see
-  # go.mod's comment. general-run-commands.yml now carries a goprivate/
-  # GIT_AUTH_TOKEN input (devops/ffreis-workflows-general PR #186), mirroring
-  # go-test.yml et al. and this repo's own general-lefthook.yml.
+  # `go run ./cmd/build-static` resolves github.com/ffreis-org/ffreis-seo-core
+  # via internal/buildcmd. That module is public, so it comes through the
+  # public proxy and needs no credential here -- the goprivate/GIT_AUTH_TOKEN
+  # wiring this job used to carry was removed when the repo was made public.
   #
   # Pinned to #186's merged commit on ffreis-workflows-general's main
   # (4f6fc5e...), ahead of its next release tag -- re-pin to that tag once
@@ -38,7 +37,6 @@ jobs:
       setup-go: true
       go-version: "1.25.8"
       timeout-minutes: 15
-      goprivate: "github.com/ffreis-org/*"
       # Keep this job on GitHub-hosted runners. The pin above moves
       # general-run-commands.yml from a hardcoded `runs-on:
       # ubuntu-latest` to `runs-on: ${{ fromJson(inputs.runner) }}`,
@@ -55,5 +53,3 @@ jobs:
         test -f /tmp/dist/index.html
       artifact-name: "built-site"
       artifact-path: "/tmp/dist"
-    secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}

@@ -64,25 +64,11 @@ jobs:
       context: "."
       skip-if-missing: true
       push: false
-      # GOPRIVATE matches the `goprivate:` input every other workflow in
-      # this repo passes. It keeps the private org path off the public
-      # module proxy and sum db; go.sum still pins the hashes, so dropping
-      # the sum db costs no verification here.
       build-args: |-
         BUILDER_IMAGE=${{ vars.WEBSITE_COMPILER_BUILDER_IMAGE || 'golang:1.25.8-bookworm' }}
         RUNTIME_IMAGE=${{ vars.WEBSITE_COMPILER_RUNTIME_IMAGE || 'debian:bookworm-slim' }}
-        GOPRIVATE=github.com/ffreis-org/*
-    # Named explicitly rather than `secrets: inherit`. `inherit` forwards the
-    # caller's secrets BY NAME, and no secret named GIT_AUTH_TOKEN exists on
-    # this repo -- so the callee received an empty string, passed no
-    # --secret to the build, and the Containerfile's `[ -s ... ]` guard
-    # silently fell through to an unauthenticated `go build`. That failed on
-    # the private ffreis-seo-core dep with "could not read Username", which
-    # reads like missing wiring rather than an empty secret.
-    #
-    # _ORG, not the bare FLEET_READ_TOKEN: these are fine-grained PATs bound
-    # to exactly one resource owner, and ffreis-seo-core lives in the
-    # ffreis-org org. The bare alias still points at the FelipeFuhr-account
-    # variant from before this repo was transferred. See PR #186.
-    secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
+    # No `secrets:` block: ffreis-seo-core is public, so the build resolves it
+    # through the public proxy and needs no credential. The Containerfile keeps
+    # its optional `--mount=type=secret,id=github_token` -- the mount is
+    # guarded by `[ -s ... ]` and no-ops when nothing is passed, so it costs
+    # nothing and is the hook a future private dependency would use.

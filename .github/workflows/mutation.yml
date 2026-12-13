@@ -27,10 +27,6 @@ jobs:
       threshold: 60
       # internal/conventions and internal/linkcheck now resolve the private
       # github.com/ffreis-org/ffreis-seo-core module -- see go.mod's comment.
-      goprivate: "github.com/ffreis-org/*"
-    secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
-
   mutation-incremental:
     if: ${{ github.event_name == 'pull_request' }}
     permissions:
@@ -40,10 +36,6 @@ jobs:
       in-diff: true
       runner: '["ubuntu-latest"]'
       threshold: 60
-      goprivate: "github.com/ffreis-org/*"
-    secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
-
   notify-failure:
     needs: [mutation]
     if: failure()

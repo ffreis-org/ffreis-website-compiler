@@ -134,34 +134,28 @@ get deleted in the same commit.
   no `replace`. The local absolute-path `replace` this branch originally used
   is gone.
 
-* **Visibility. STILL OPEN, and it has gone from theoretical to real.**
-  `ffreis-org/ffreis-website-compiler` is **public**;
-  `ffreis-org/ffreis-seo-core` is **private**. A public Go module that depends
-  on a private one cannot be built by anyone outside the org — `go build` dies
-  on `could not read Username for 'https://github.com'`.
+* **~~Visibility.~~ CLOSED 2026-12-13.** `ffreis-org/ffreis-seo-core` is now
+  public, so `ffreis-org/ffreis-website-compiler` being public is no longer a
+  contradiction and a clean clone builds without a credential. Verified
+  unauthenticated: `proxy.golang.org` serves `v0.1.0.mod`, `v0.1.0.zip` and
+  `list` (all 200), and `sum.golang.org` returns hashes matching `go.sum`
+  exactly.
 
-  The prediction in the original draft of this file was exact, and it is worth
-  recording that it came true rather than quietly deleting it. It said: do not
-  reach for `GOPRIVATE` or a `GIT_AUTH_TOKEN` in a workflow here, because
-  *needing* one is the signal that the flip has not happened yet.
+  The prediction in the original draft is kept here because it came true in
+  full. It said: do not reach for `GOPRIVATE` or a `GIT_AUTH_TOKEN` in a
+  workflow, because *needing* one is the signal the flip has not happened. #186
+  then added exactly that to all 12 workflows, and #196 did the same for the
+  container build. Both were correct and necessary at the time.
 
-  That is precisely what the fleet then did. Every workflow in this repo now
-  passes `goprivate: "github.com/ffreis-org/*"` and
-  `GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}` (#186), and the
-  container build does the same through a BuildKit secret mount (#196). Those
-  changes are correct and necessary — CI has to work today — but they fix *our*
-  ability to build, not *anyone else's*. The public repo is still unbuildable
-  from a clean clone by any reader who has one.
+  All of it is removed now -- 19 `goprivate:` inputs and 23 `GIT_AUTH_TOKEN`
+  references, plus the container build's `GOPRIVATE` build-arg. Removing it is
+  not only tidying: `GOPRIVATE` suppresses the checksum database for the paths
+  it matches, so while it was set this repo was skipping sumdb verification for
+  a dependency the sumdb had all along.
 
-  The one-line close:
-
-  ```
-  gh repo edit ffreis-org/ffreis-seo-core --visibility public \
-    --accept-visibility-change-consequences
-  ```
-
-  Until that runs, treat every `GIT_AUTH_TOKEN` in this repo's workflows as a
-  marker for this open item, not as settled design.
+  The Containerfile keeps its optional `--mount=type=secret,id=github_token`.
+  It is guarded by `[ -s ... ]`, no-ops when nothing is passed, and is the hook
+  a future private dependency would use.
 
 Note for local work: `GOPRIVATE` is empty on the dev host, so a `go get` against
 a private fleet module falls through to an HTTPS clone that cannot prompt — and
