@@ -312,6 +312,12 @@ func loadOptionalContent(opts buildOptions, siteData map[string]any) (*optionalC
 		if err != nil {
 			return nil, fmt.Errorf("loading blog posts: %w", err)
 		}
+		// Filter BEFORE copying media and before any injection: a draft must
+		// leave no trace on any surface, and its images are a surface -- a
+		// copied image tree is fetchable and indexable on its own.
+		if !opts.includeDrafts {
+			loaded = posts.WithoutDrafts(loaded)
+		}
 		if err := posts.CopyPostMedia(loaded, opts.outDir); err != nil {
 			return nil, fmt.Errorf("copying post media: %w", err)
 		}
@@ -324,14 +330,20 @@ func loadOptionalContent(opts buildOptions, siteData map[string]any) (*optionalC
 		if err != nil {
 			return nil, fmt.Errorf("loading projects: %w", err)
 		}
+		if !opts.includeDrafts {
+			loaded = projects.WithoutDrafts(loaded)
+		}
 		content.projects = loaded
-		injectProjectsHomeCarousel(siteData, loaded, opts.itemsPerPage)
+		injectProjectsHomeCarousel(siteData, loaded, opts.itemsPerPage, opts.basePath)
 	}
 
 	if opts.coursesFile != "" && sectionEnabled(siteData, "courses") {
 		loaded, err := courses.LoadCoursesFile(opts.coursesFile)
 		if err != nil {
 			return nil, fmt.Errorf("loading courses: %w", err)
+		}
+		if !opts.includeDrafts {
+			loaded = courses.WithoutDrafts(loaded)
 		}
 		content.courses = loaded
 		injectCoursesHomeCarousel(siteData, loaded, opts.itemsPerPage)
