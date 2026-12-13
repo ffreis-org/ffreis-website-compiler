@@ -1,14 +1,42 @@
+# syntax=docker/dockerfile:1
+# syntax directive required for RUN --mount=type=secret below.
 ARG BUILDER_IMAGE=golang:1.25.8-bookworm
 ARG RUNTIME_IMAGE=debian:bookworm-slim
 FROM ${BUILDER_IMAGE} AS builder
 
 WORKDIR /src/ffreis-website-compiler
 
+# GOPRIVATE is a module path pattern, not a credential -- fine as a plain
+# build-arg/env var, unlike the token below.
+ARG GOPRIVATE
+ENV GOPRIVATE=${GOPRIVATE}
+
 COPY go.mod go.sum ./
 COPY cmd ./cmd
 COPY internal ./internal
 
-RUN CGO_ENABLED=0 \
+# go build resolves the private github.com/ffreis-org/ffreis-seo-core
+# module (see go.mod's comment), which needs a git credential. The token
+# arrives ONLY via a BuildKit secret mount (container-build.yml passes
+# --secret id=github_token,env=GIT_AUTH_TOKEN) -- never a --build-arg,
+# which would persist it in this stage's layer history forever. It is
+# then consumed ONLY as a git env-var config override
+# (GIT_CONFIG_COUNT/KEY/VALUE, git >= 2.31): unlike
+# `git config --global ...`, this never writes the token to ~/.gitconfig
+# or any other file, so nothing about it is committed to this RUN's layer
+# either -- it lives only in this one shell's process environment, for the
+# duration of this one RUN instruction. The mount itself is optional (no
+# `required=true`): a build with no secret supplied just skips the
+# rewrite, same as before this change, so this Dockerfile is still usable
+# standalone for a non-private build.
+RUN --mount=type=secret,id=github_token \
+	if [ -s /run/secrets/github_token ]; then \
+		token="$(cat /run/secrets/github_token)"; \
+		export GIT_CONFIG_COUNT=1; \
+		export GIT_CONFIG_KEY_0="url.https://x-access-token:${token}@github.com/.insteadOf"; \
+		export GIT_CONFIG_VALUE_0="https://github.com/"; \
+	fi; \
+	CGO_ENABLED=0 \
 	GOOS=linux \
 	GOARCH=amd64 \
 	go build -trimpath \
