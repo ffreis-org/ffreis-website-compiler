@@ -3,7 +3,11 @@ package buildcmd
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"os"
 	"path"
+	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -74,10 +78,95 @@ func injectDevData(html string, opts buildOptions) string {
 	return strings.Replace(html, "</head>", inject+headEndTag, 1)
 }
 
-func transformPage(html string, opts buildOptions, assetsDir string, mirrorer *externalAssetMirrorer) (string, map[string]string, error) {
+// perPageStylesheetRelPath returns the conventional per-page stylesheet path
+// (css/pages/<pageName>.css) for pageName, or "" when pageName is empty.
+// pageName is always compiler-internal (a loaded template's name, or one of
+// the fixed "course"/"listing"/"post" content-type names, or a configured
+// section name) — never raw user input — so a plain filepath.Join is safe
+// here without readAsset's extra path-escape guarding.
+func perPageStylesheetRelPath(pageName string) string {
+	if pageName == "" {
+		return ""
+	}
+	return "css/pages/" + pageName + ".css"
+}
+
+// injectPerPageStylesheet adds a <link rel="stylesheet"> for
+// css/pages/<pageName>.css at the end of <head> — but ONLY when that file
+// actually exists under assetsDir. A page/site with no per-page stylesheet
+// sees zero change, so this is purely additive and needs no opt-in flag.
+// Injected last (after any explicit <link> tags already in the template)
+// so page-specific rules win the cascade over shared tokens/fonts/app/public
+// stylesheets. Must run before transformStylesheets/inlineLocalAssets so the
+// injected tag flows through the SAME existing inline/fingerprint pipeline
+// as every other stylesheet link — no new CSS-handling code needed, this is
+// purely "decide whether to add one more <link> tag before head closes".
+// And it is skipped entirely when the template ALREADY links that stylesheet.
+// A site may hand-roll the convention to control where in the cascade the sheet
+// lands, and ffreis-urbs does exactly that: its head.gohtml links
+// css/pages/<page>.css and then css/responsive.css deliberately last, because a
+// media query adds no specificity, so a narrow-viewport override only wins if
+// it comes later in source order. Appending a second copy after responsive.css
+// silently defeated that — `.metric-grid` rendered four columns on a phone —
+// and the page shipped the same stylesheet twice.
+func injectPerPageStylesheet(html, assetsDir, pageName string) string {
+	relPath := perPageStylesheetRelPath(pageName)
+	if relPath == "" {
+		return html
+	}
+	if _, err := os.Stat(filepath.Join(assetsDir, relPath)); err != nil {
+		return html
+	}
+	if linksStylesheet(html, relPath) {
+		return html
+	}
+	inject := `<link rel="stylesheet" href="/` + relPath + `">`
+	return strings.Replace(html, "</head>", inject+headEndTag, 1)
+}
+
+// linksStylesheet reports whether the page already references relPath in a
+// stylesheet link, in any of the spellings a template may legitimately use:
+// root-absolute ("/css/pages/x.css"), document-relative ("css/pages/x.css") or
+// explicitly same-directory ("./css/pages/x.css"), with either quote style.
+func linksStylesheet(html, relPath string) bool {
+	for _, tag := range anyLinkTagRE.FindAllString(html, -1) {
+		// rel is read by name rather than captured positionally: attribute order
+		// is the template author's choice, and a regex that assumed one order
+		// would miss the other and inject a duplicate anyway.
+		if !strings.Contains(strings.ToLower(getTagAttr(tag, "rel")), "stylesheet") {
+			continue
+		}
+		href := strings.TrimSpace(getTagAttr(tag, "href"))
+		href = strings.SplitN(href, "?", 2)[0]
+		href = strings.TrimPrefix(href, "./")
+		href = strings.TrimPrefix(href, "/")
+		if href == relPath {
+			return true
+		}
+	}
+	return false
+}
+
+// anyLinkTagRE matches any <link> start tag; the rel value decides what it is.
+var anyLinkTagRE = regexp.MustCompile(`(?is)<link\s+[^>]*>`)
+
+func transformPage(html string, opts buildOptions, assetsDir, pageName string, flatPageSlugs map[string]bool, mirrorer *externalAssetMirrorer) (string, map[string]string, error) {
+	html = injectPerPageStylesheet(html, assetsDir, pageName)
 	html = injectNavigationEnhancements(html)
 	html = injectTracker(html, opts)
 	html = injectDevData(html, opts)
+
+	// Authored `<a href="login.html">` becomes `/en/login`: pages are emitted as
+	// `<name>/index.html`, so the flat file an href names does not exist. Runs
+	// here, before any asset handling, for two reasons: it must see the hrefs
+	// exactly as the template and site data wrote them, and it must not see
+	// fingerprinted asset URLs (it only matches <a>/<area>/<form>, so it would
+	// skip them anyway — ordering makes that structural rather than incidental).
+	// `flatPageSlugs` is nil for callers (listing/course/post/paginated pages)
+	// that can never target a `fragment: true` page — a nil map's lookups are
+	// simply always false, so this is the right default, not a shortcut around
+	// one. See cleanurlhrefs.go.
+	html = normaliseCleanURLHrefs(html, opts.basePath, flatPageSlugs)
 
 	if opts.inlineAssets {
 		// Full asset inlining (CSS + JS + images). Converts url() to data URIs so the
@@ -94,6 +183,18 @@ func transformPage(html string, opts buildOptions, assetsDir string, mirrorer *e
 		}
 		html = updated
 	}
+
+	// Hoist any external @import (e.g. a Google Fonts stylesheet) left inside
+	// an inlined <style> block out into a real <link rel="stylesheet"> plus a
+	// preconnect hint. Runs after both the -inline-assets and the default
+	// branch above, since either can produce a <style> block containing one
+	// (flattenCSSImports always leaves an external @import verbatim — see
+	// expandCSSImport in inlining.go).
+	hoistedHTML, err := hoistExternalCSSImports(html)
+	if err != nil {
+		return "", nil, fmt.Errorf("hoisting external CSS imports: %w", err)
+	}
+	html = hoistedHTML
 
 	// Default lazy-loading: any <img> not already carrying a loading attribute
 	// gets loading="lazy" so the browser defers fetching/decoding it until it's
@@ -158,7 +259,7 @@ func transformPage(html string, opts buildOptions, assetsDir string, mirrorer *e
 func applyPositionBasedTransforms(html string, opts buildOptions, assetsDir string) (string, error) {
 	// Position-based CSS: head CSS → <style> (critical), body CSS → deferred external
 	// (or inlined when -inline-body-css is set).
-	updated, err := transformStylesheets(html, assetsDir, opts.embedFonts, opts.inlineBodyCSS)
+	updated, err := transformStylesheets(html, assetsDir, opts.embedFonts, opts.inlineBodyCSS, opts.cssPrune)
 	if err != nil {
 		return "", fmt.Errorf("transforming stylesheets: %w", err)
 	}
@@ -182,12 +283,95 @@ func applyPositionBasedTransforms(html string, opts buildOptions, assetsDir stri
 		}
 		html = updated
 	}
+	// Defer every remaining local <script src> tag so the browser can keep
+	// parsing/painting instead of blocking on each script's fetch in turn.
+	updated, err = injectScriptDefer(html)
+	if err != nil {
+		return "", fmt.Errorf("deferring scripts: %w", err)
+	}
+	html = updated
+
 	// Inject <link rel="preload" as="script"> hints for any local scripts that were NOT
 	// inlined (i.e. they will be fingerprinted and served as separate cached files).
 	// Preloads let the browser start fetching these scripts at HTML parse time instead
 	// of waiting to encounter the <script> tag later in the body.
 	html = injectCachedScriptPreloads(html)
+
+	// Last, after every injection that can leave one behind.
+	html = blankIndentedLines(html)
 	return html, nil
+}
+
+// blankIndentedLines empties lines that contain nothing but spaces and tabs.
+//
+// A Go template action on its own indented line ("  {{if .X}}\n") leaves the
+// indentation and the newline behind when the action renders nothing, so the
+// generated page carries whitespace-only lines the template author never wrote
+// — `grep -rE '^[ \t]+$' src/templates/` finds zero in the sites that get them.
+// html-validate's no-trailing-whitespace flags every one, and because the
+// source line is in a template that looks clean, there is nothing a site author
+// can fix. ffreis-editify carried 27 such errors across 9 generated pages, every
+// remaining markup error it had.
+//
+// Only all-whitespace lines are touched, never trailing whitespace after real
+// content: inside <pre> or <textarea> that would be a visible change, whereas a
+// whitespace-only line renders identically empty either way.
+func blankIndentedLines(html string) string {
+	if !whitespaceOnlyLineRE.MatchString(html) {
+		return html
+	}
+	return whitespaceOnlyLineRE.ReplaceAllString(html, "")
+}
+
+// injectScriptDefer adds `defer` to every local <script src="..."> tag that
+// doesn't already declare `defer`, `async`, or `type="module"` (a module
+// script is deferred by the HTML spec already). A script tag the template
+// author already marked defer/async keeps whatever they chose.
+//
+// defer lets the browser continue parsing the rest of the document instead
+// of blocking on each script's fetch in turn, while defer's own spec
+// guarantee — deferred scripts execute in document order, after parsing
+// completes but before DOMContentLoaded — keeps every script's relative
+// execution order identical to today's synchronous load. That's the same
+// "strictly faster, never a behavior change" shape as
+// injectCachedScriptPreloads/injectDefaultLazyLoading, so — like them —
+// this is unconditional, no flag.
+//
+// Scoped to local scripts only, matching inlineSmallLocalScripts/
+// injectCachedScriptPreloads: an externally-hosted script may have an
+// author-intended synchronous-load reason (e.g. a polyfill gating what
+// runs after it) that this compiler has no visibility into.
+func injectScriptDefer(html string) (string, error) {
+	return replaceTagWith(html, scriptTagRE, func(tag string, refs []string) (string, error) {
+		src := refs[1]
+		if isExternalRef(src) {
+			return tag, nil
+		}
+		if strings.EqualFold(getTagAttr(tag, "type"), "module") {
+			return tag, nil
+		}
+		if scriptDeferOrAsyncRE.MatchString(tag) {
+			return tag, nil
+		}
+		// tag is the whole "<script ...src=...>...</script>" span --
+		// scriptTagRE requires an immediately-following close tag with no
+		// body — so addOrReplaceAttr's generic "insert before the tag's
+		// last >" would land on </script>'s '>' instead of the opening
+		// tag's, producing invalid markup like "</script defer>".
+		// Insert right after the OPENING tag's own '>' (the first one)
+		// explicitly instead.
+		idx := strings.Index(tag, ">")
+		if idx == -1 {
+			return tag, nil
+		}
+		// Bare `defer`, not `defer="defer"`. Both are valid HTML, but the
+		// value form is the XHTML spelling and html-validate's default
+		// attribute-boolean-style ("omit") rejects it — so every consumer
+		// running the fleet's own markup gate sees one error per deferred
+		// script in output this compiler generated. Measured on ffreis-editify:
+		// 8 of its 35 html-validate errors were exactly this.
+		return tag[:idx] + ` defer` + tag[idx:], nil
+	})
 }
 
 // injectCachedScriptPreloads injects a <link rel="preload" as="script" href="..."> hint
@@ -252,18 +436,18 @@ func injectCachedScriptPreloads(html string) string {
 // This mirrors the JS-at-end convention: document position signals loading priority.
 // Templates that want a stylesheet deferred simply place its <link> in the body.
 // If </head> is absent the entire document is treated as head (all CSS inlined).
-func transformStylesheets(doc, assetsDir string, embedFonts, inlineBodyCSS bool) (string, error) {
+func transformStylesheets(doc, assetsDir string, embedFonts, inlineBodyCSS bool, prune cssPruneOptions) (string, error) {
 	loc := headEndRE.FindStringIndex(doc)
 	if loc == nil {
-		return inlineLocalStylesheetsPreserveURLs(doc, assetsDir, embedFonts)
+		return inlineLocalStylesheetsPreserveURLs(doc, doc, assetsDir, embedFonts, prune)
 	}
-	head, err := inlineLocalStylesheetsPreserveURLs(doc[:loc[0]], assetsDir, embedFonts)
+	head, err := inlineLocalStylesheetsPreserveURLs(doc[:loc[0]], doc, assetsDir, embedFonts, prune)
 	if err != nil {
 		return "", err
 	}
 	var tail string
 	if inlineBodyCSS {
-		tail, err = inlineLocalStylesheetsPreserveURLs(doc[loc[0]:], assetsDir, embedFonts)
+		tail, err = inlineLocalStylesheetsPreserveURLs(doc[loc[0]:], doc, assetsDir, embedFonts, prune)
 	} else {
 		tail, err = deferLocalStylesheets(doc[loc[0]:], assetsDir)
 	}
@@ -323,13 +507,51 @@ func inlineLocalSVGs(doc, assetsDir string) (string, error) {
 // already declare a loading attribute (eager, lazy, or otherwise) — see the
 // call site in transformPage for why this runs unconditionally and where it
 // sits relative to SVG inlining and LQIP.
+//
+// The page's FIRST image is deliberately exempt, and instead gets
+// fetchpriority="high" and decoding="async". Lazy-loading it was this
+// transform's own anti-pattern: the first image is the Largest Contentful Paint
+// candidate on a typical page, and loading="lazy" means the browser will not
+// even request it until layout has run — so the default turned the one image
+// that should have been prioritised into the one that measured slowest. The
+// `lcp-image-not-lazy` convention gate catches the hand-written case this
+// cannot: an explicit loading="lazy" in a template, which is respected here
+// rather than silently overridden.
+//
+// No loading attribute is written for the first image. Absent means eager to
+// every browser, and writing loading="eager" would opt it into LQIP
+// placeholder generation (lqip.go keys off exactly that value) — a separate
+// behaviour change that has nothing to do with priority.
 func injectDefaultLazyLoading(html string) (string, error) {
+	first := true
 	return replaceTagWith(html, imgTagRE, func(tag string, _ []string) (string, error) {
-		if getTagAttr(tag, "loading") != "" {
+		isFirst := first
+		first = false
+
+		explicit := getTagAttr(tag, "loading")
+		if isFirst {
+			if strings.EqualFold(explicit, "lazy") {
+				return tag, nil // hand-written: respected here, reported by the gate
+			}
+			return addPriorityHints(tag), nil
+		}
+		if explicit != "" {
 			return tag, nil // explicit loading attribute present — respect it
 		}
 		return addOrReplaceAttr(tag, "loading", "lazy"), nil
 	})
+}
+
+// addPriorityHints marks an image as the one to fetch first. Both attributes
+// are only added when absent, so an author who set them keeps their values.
+func addPriorityHints(tag string) string {
+	if getTagAttr(tag, "fetchpriority") == "" {
+		tag = addOrReplaceAttr(tag, "fetchpriority", "high")
+	}
+	if getTagAttr(tag, "decoding") == "" {
+		tag = addOrReplaceAttr(tag, "decoding", "async")
+	}
+	return tag
 }
 
 // svgFromImgTag prepares raw SVG bytes for inline HTML embedding:
@@ -384,4 +606,97 @@ func svgFromImgTag(imgTag string, svgData []byte) string {
 	}
 
 	return svg[:loc[0]] + root + svg[loc[1]:]
+}
+
+// googleFontsCSSOrigin is special-cased in hoistExternalCSSImports: Google's
+// own documented recommendation is to preconnect to fonts.googleapis.com (the
+// CSS) AND fonts.gstatic.com (the font files that CSS response references),
+// not just the host the @import itself names. Specific and verifiable enough
+// to hardcode; a general CDN-to-related-host table is not attempted here.
+const (
+	googleFontsCSSOrigin  = "https://fonts.googleapis.com"
+	googleFontsFileOrigin = "https://fonts.gstatic.com"
+)
+
+// hoistExternalCSSImports finds @import url("https://...") statements left
+// inside an inlined <style> block — flattenCSSImports always leaves an
+// external @import verbatim (see expandCSSImport in inlining.go), since the
+// compiler has no local file to expand it from — and hoists each into a real
+// <link rel="stylesheet"> immediately before that <style> block, plus a
+// <link rel="preconnect"> for its origin.
+//
+// An @import nested inside a <style> block still carries @import's inherent
+// "this stylesheet isn't ready until the import resolves" semantics, and is
+// less reliably/early discovered by a browser's preload scanner than an
+// explicit sibling <link> — the same reason every web-performance guide
+// recommends <link> over @import, regardless of whether the importing
+// stylesheet is itself inline or external. Hoisting changes nothing about
+// what loads or how the page looks, only when the browser can start
+// fetching it — like injectCachedScriptPreloads/injectDefaultLazyLoading,
+// this is unconditional, no flag: strictly faster, never a behavior change.
+//
+// The hoisted <link> is inserted immediately before the <style> block it
+// came from (not collected and dropped at the end of <head>) so cascade
+// order is preserved exactly: @import rules apply before the rest of that
+// stylesheet, same as a preceding sibling <link> would. Each distinct
+// import URL is hoisted once per page even if it's repeated across multiple
+// <style> blocks (e.g. separately inlined head and body CSS both importing
+// the same font).
+func hoistExternalCSSImports(html string) (string, error) {
+	seenImport := map[string]bool{}
+	seenOrigin := map[string]bool{}
+
+	return replaceTagWith(html, styleTagRE, func(_ string, refs []string) (string, error) {
+		attrs, content := refs[1], refs[2]
+
+		var prefix strings.Builder
+		newContent := cssImportRE.ReplaceAllStringFunc(content, func(stmt string) string {
+			m := cssImportRE.FindStringSubmatch(stmt)
+			if m == nil {
+				return stmt
+			}
+			ref := strings.TrimSpace(m[1])
+			if !isExternalRef(ref) {
+				return stmt // local @import: flattenCSSImports already expanded it
+			}
+			// @import's optional trailing media query ("@import url(...)
+			// print;") must carry over as the hoisted <link>'s media
+			// attribute — dropping it would silently make a conditional
+			// import unconditional.
+			media := strings.TrimSpace(m[2])
+			if seenImport[ref] {
+				return "" // already hoisted elsewhere on this page
+			}
+			seenImport[ref] = true
+
+			origin := originOf(ref)
+			if !seenOrigin[origin] {
+				seenOrigin[origin] = true
+				prefix.WriteString(`<link rel="preconnect" href="` + origin + `">` + "\n    ")
+				if origin == googleFontsCSSOrigin && !seenOrigin[googleFontsFileOrigin] {
+					seenOrigin[googleFontsFileOrigin] = true
+					prefix.WriteString(`<link rel="preconnect" href="` + googleFontsFileOrigin + `" crossorigin>` + "\n    ")
+				}
+			}
+			mediaAttr := ""
+			if media != "" {
+				mediaAttr = ` media="` + htmlEscape(media) + `"`
+			}
+			prefix.WriteString(`<link rel="stylesheet" href="` + ref + `"` + mediaAttr + `>` + "\n    ")
+			return ""
+		})
+
+		return prefix.String() + "<style" + attrs + ">" + newContent + "</style>", nil
+	})
+}
+
+// originOf returns rawURL's scheme://host, or rawURL itself if it doesn't
+// parse as an absolute URL (defensive only — isExternalRef already confirmed
+// an http(s):// or scheme-relative prefix before this is ever called).
+func originOf(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return rawURL
+	}
+	return u.Scheme + "://" + u.Host
 }

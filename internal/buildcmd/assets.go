@@ -3,6 +3,7 @@ package buildcmd
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -69,7 +70,7 @@ func detectMimeType(p string, content []byte) string {
 	}
 }
 
-func copyStaticAssets(srcRoot, dstRoot string) error {
+func copyStaticAssets(srcRoot, dstRoot string, passthrough []string) error {
 	// css, fonts, images, and js are written directly as fingerprinted copies by
 	// writeHashedAssets; copying the originals would produce unreferenced dead files.
 	// ld/ (JSON-LD structured data) and .well-known/ (e.g. security.txt) are served
@@ -83,10 +84,59 @@ func copyStaticAssets(srcRoot, dstRoot string) error {
 	dirs := []string{"ld", wellKnownDir}
 	files := []string{"favicon.ico", "robots.txt", sitemapXML, "llms.txt", "humans.txt"}
 
+	extraDirs, extraFiles, err := classifyPassthroughPaths(srcRoot, passthrough)
+	if err != nil {
+		return err
+	}
+	dirs = append(dirs, extraDirs...)
+	files = append(files, extraFiles...)
+
 	if err := copyExistingDirs(srcRoot, dstRoot, dirs); err != nil {
 		return err
 	}
 	return copyExistingFiles(srcRoot, dstRoot, files)
+}
+
+// classifyPassthroughPaths sorts -passthrough-files entries (relative to
+// srcRoot) into the dirs/files buckets copyExistingDirs/copyExistingFiles
+// expect, by stat'ing each one.
+//
+// A declared entry that does not exist is a hard error here, deliberately
+// unlike the hardcoded well-known list (favicon.ico, robots.txt, ...) that
+// copyExistingFiles/copyExistingDirs skip when absent: a site may legitimately
+// ship none of those, whereas -passthrough-files is an explicit assertion that
+// a path is present and must reach dist. Dropping a bad entry silently hid two
+// failures at once — the file never landed in the output, and because
+// internal/linkcheck trusts this same list by declaration rather than by a
+// second disk check, an <a href> to it was exempted from the broken-link check
+// too. A typo therefore shipped a dead link that no gate caught, which is the
+// opposite of what both features exist for.
+//
+// Every missing entry is collected and reported together, so a site fixing
+// several does not rediscover them one build at a time.
+func classifyPassthroughPaths(srcRoot string, passthrough []string) (dirs, files []string, err error) {
+	var missing []string
+	for _, p := range passthrough {
+		info, statErr := os.Stat(filepath.Join(srcRoot, p))
+		if statErr != nil {
+			if os.IsNotExist(statErr) {
+				missing = append(missing, p)
+				continue
+			}
+			return nil, nil, fmt.Errorf("stat -passthrough-files path %q: %w", p, statErr)
+		}
+		if info.IsDir() {
+			dirs = append(dirs, p)
+		} else {
+			files = append(files, p)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, nil, fmt.Errorf(
+			"-passthrough-files: %d declared path(s) not found under the assets dir %s: %s",
+			len(missing), srcRoot, strings.Join(missing, ", "))
+	}
+	return dirs, files, nil
 }
 
 // manifestFiles lists the JSON web-app-manifest files whose icons[].src entries
@@ -106,7 +156,7 @@ var manifestFiles = []string{fileManifestJSON, fileSiteWebmanifest}
 // file: even a manifest with no icons key is still re-written to dstRoot
 // (unchanged), so its presence in dist keeps matching its presence in srcRoot
 // exactly as copyExistingFiles would have produced.
-func writeManifestFiles(srcRoot, dstRoot, basePath string, toCopy map[string]string) error {
+func writeManifestFiles(srcRoot, dstRoot, basePath string, toCopy map[string]string, logger *slog.Logger) error {
 	for _, file := range manifestFiles {
 		src := filepath.Join(srcRoot, file)
 		data, err := os.ReadFile(src)
@@ -117,7 +167,7 @@ func writeManifestFiles(srcRoot, dstRoot, basePath string, toCopy map[string]str
 			return err
 		}
 
-		rewritten, err := fingerprintManifestIcons(data, srcRoot, basePath, toCopy)
+		rewritten, err := fingerprintManifestIcons(data, srcRoot, basePath, file, toCopy, logger)
 		if err != nil {
 			return fmt.Errorf("fingerprinting icons in %s: %w", file, err)
 		}
@@ -128,6 +178,42 @@ func writeManifestFiles(srcRoot, dstRoot, basePath string, toCopy map[string]str
 		}
 		if err := os.WriteFile(dst, rewritten, 0o644); err != nil { //nolint:gosec
 			return fmt.Errorf(errFmtWriting, dst, err)
+		}
+
+		// A page's own <link rel="manifest" href="..."> is fingerprinted earlier,
+		// during HTML rendering (fingerprintLocalAssets' manifestTagRE step),
+		// which treats the manifest like any other opaque asset: it hashes
+		// file's PRE-rewrite bytes and registers that hash in toCopy. It has to
+		// run that early — basePath/siteData aren't known until then — which
+		// means it always hashes the manifest before icons[].src has even been
+		// touched. If toCopy still holds that stale entry, the caller's
+		// writeHashedAssets pass would overwrite the hashed path with the
+		// UNREWRITTEN bytes read straight back off disk, undoing the fix above
+		// for the one file real pages actually link to and leaving only the
+		// unreferenced bare-name copy correct. This shipped exactly that way in
+		// ffreis-vanessa-sogari-infra's site.webmanifest: a correct
+		// "/favicon.svg" → "/favicon.<hash>.svg" rewrite that never reached the
+		// manifest a single page on the live site pointed at.
+		//
+		// Fix: claim the entry here instead — delete it (so writeHashedAssets
+		// skips it) and write the REWRITTEN bytes under that same hashed name
+		// ourselves. The written file is content-addressed by its pre-rewrite
+		// bytes rather than its own, which is a minor address/content mismatch
+		// against this build's own addressing convention, but correctness of
+		// what's served matters more than that invariant for a file nothing
+		// else looks up by hash.
+		for hashedRel, origRel := range toCopy {
+			if origRel != file {
+				continue
+			}
+			delete(toCopy, hashedRel)
+			hashedDst := filepath.Join(dstRoot, filepath.FromSlash(hashedRel))
+			if err := os.MkdirAll(filepath.Dir(hashedDst), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(hashedDst, rewritten, 0o644); err != nil { //nolint:gosec
+				return fmt.Errorf(errFmtWriting, hashedDst, err)
+			}
 		}
 	}
 	return nil

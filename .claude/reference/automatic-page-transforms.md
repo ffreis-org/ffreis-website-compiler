@@ -1,0 +1,303 @@
+## Automatic page transforms (`transformPage` in `internal/buildcmd/buildcmd.go`)
+
+Every page produced by `build` / `build-static` passes through `transformPage`, which
+applies these transforms in order:
+
+### CSS/JS delivery: the coherent model
+
+Every local CSS or JS reference ends up delivered one of three ways. Which one applies
+is decided **per reference**, by **where it sits in the rendered page**, not by any
+per-file configuration:
+
+| Delivery | How a reference gets here | Cacheable across pages? | Extra HTTP request? |
+| --- | --- | --- | --- |
+| **Inlined** (`<style>`/`<script>` body) | CSS in `<head>` (always); CSS in `<body>` with `-inline-body-css`; JS under `-js-inline-threshold` (or `-js-shared-inline-threshold` for multi-page scripts); anything at all under `-inline-assets` | No — duplicated into every page's HTML | No |
+| **Deferred external** | `<link rel=stylesheet>` in `<body>`, default (no `-inline-body-css`) | Yes | Yes, but non-blocking (`media="print"` trick) |
+| **Fingerprinted external** | JS at/above the inline threshold; any CSS/JS left external by the rules above | Yes, long-term (`Cache-Control: immutable`) | Yes |
+
+Two independent flags change the *boundary*, not the mechanism: `-inline-assets` moves
+**everything** (CSS, JS, images, icons) to the inlined column regardless of position —
+see "Full inlining" below, a wholly separate code path from the position-based one.
+`-inline-body-css` only moves body CSS from deferred-external to inlined; it never
+touches JS.
+
+**Per-page CSS pruning (`-prune-unused-css-per-page`, `internal/buildcmd/cssprune.go`)
+is an orthogonal layer that runs on any CSS about to be inlined as a `<style>` block** —
+head CSS always, plus body CSS too when `-inline-body-css` is set, but never the
+deferred-external or fingerprinted-external paths (nothing to prune in a file that stays
+external and shared), and not currently the `-inline-assets` full-inline path — see the
+limitation noted under "Full inlining" below. Before a stylesheet is wrapped in
+`<style>`, every selector is checked
+against the tokens (class/id names) actually reachable from that one page: its own
+rendered HTML, any inline `<script>` body, and any local `<script src>` file it
+references (so classes assembled client-side in JS template literals still count as
+"used"). A selector with no matching token on this page is dropped. This is what makes
+each page's inlined CSS scoped to *that page* instead of carrying the whole site's
+stylesheet — see `-css-safelist` below for the escape hatch when a class is added by
+something the scanner can't see (e.g. a third-party script, or markup built from a
+string concatenation the scanner doesn't recognize).
+
+- **`-css-safelist <path>`** (default: `src/data/css-safelist.yaml` if present) — selector
+  patterns (supports a single trailing `*` wildcard) that always survive pruning
+  regardless of token matching. Use for classes a site knows are added dynamically in a
+  way the JS/HTML scanner can't trace.
+
+### 1. Position-based CSS loading
+
+Document position signals loading priority — mirroring the JS-at-end convention:
+
+- **`<link rel="stylesheet">` in `<head>`** → inlined as a `<style>` block (critical path).
+  Zero HTTP requests; page is fully styled from the first byte. Inlined CSS is **minified**
+  (comments stripped, whitespace collapsed, `/*! preserved */` bang-comments kept). Local
+  `@import` rules are **flattened recursively** — imported CSS is inlined verbatim with its
+  own `url()` refs resolved; external `@import` (CDN fonts) are left untouched. `url()` refs
+  (fonts, backgrounds) are rewritten to root-relative paths (`/fonts/file.woff2`) so they
+  stay external and benefit from fingerprinting and long-lived caching.
+
+- **`<link rel="stylesheet">` in `<body>`** → kept external, transformed to the deferred
+  pattern:
+  ```html
+  <link rel="stylesheet" href="component.a1b2c3d4.css"
+        media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="component.a1b2c3d4.css"></noscript>
+  ```
+  `media="print"` allows the browser to fetch without blocking rendering; `onload` applies
+  the styles once ready. The `<noscript>` fallback handles JS-disabled environments. The
+  href is fingerprinted by the next step.
+
+**Convention for template authors:** place a stylesheet `<link>` in `<head>` if it affects
+above-fold content (layout, header, typography). Place it in `<body>` if it can wait —
+widgets below the fold, form validation, cookie banners, etc. No attribute or naming change
+needed; position alone is the signal.
+
+`<link media="screen and (...)">` in `<head>` are inlined as matching `<style media="...">`
+blocks so responsive CSS continues to behave correctly.
+
+When `-inline-assets` is set, full inlining (including data-URI fonts) is used for both
+head and body instead, bypassing this step — see "Full inlining" below.
+
+**Fragment pages (`pages.<name>.fragment: true`, `internal/sitegen/sitegen.go`):** a
+fragment page's template defines `{{define "<pageName>"}}` directly instead of using the
+shared layout, so its rendered output has no `<head>`/`</head>` at all. `transformStylesheets`
+treats a document with no `</head>` as **entirely head content** — so every stylesheet
+`<link>` a fragment page references (wherever it appears in its own markup) is inlined and
+pruned exactly like normal head CSS, never deferred. A fragment page is therefore always
+fully self-contained CSS-wise; there is no body-CSS behavior to opt into for it.
+
+**Optional flags:**
+
+- **`-embed-fonts`** (default off): embeds font files (`woff2`/`woff`/`ttf`/`otf`/`eot`)
+  referenced by `url()` in inlined CSS as base64 data URIs, eliminating font files from
+  dist. Increases HTML size by ~1.37× per font file. Appropriate for single-page sites or
+  intranet deployments; avoid for multi-page sites where font caching is beneficial.
+
+- **`-inline-body-css`** (default off): inlines body `<link rel=stylesheet>` as `<style>`
+  blocks instead of the deferred external pattern. Eliminates all CSS files from dist but
+  prevents cross-page CSS cache reuse. Both `-embed-fonts` and `-inline-body-css` apply to
+  body CSS when used together.
+
+### 2. Navigation enhancement injection (progressive enhancement)
+
+Two `<head>` elements are injected before `</head>` by `injectNavigationEnhancements`:
+
+- **Cross-document view transitions** (`<style>@view-transition{navigation:auto}</style>`)
+  — fades between pages instead of a hard repaint on same-origin navigation.
+  Chrome 126+/Edge 126+; silently ignored elsewhere.
+
+- **Speculation Rules** (`<script type="speculationrules">…</script>`)
+  — prerenders same-origin pages on hover (`eagerness: "moderate"`), making navigation
+  near-instant. Chrome 121+; silently ignored elsewhere.
+
+These run on top of CSS inlining and serve as a progressive enhancement layer. They are
+secondary to CSS inlining: even without them, FOUC is already eliminated by the inline CSS.
+
+### 3. SVG icon inlining (`buildcmd.go` — `inlineLocalSVGs`)
+
+For every `<img src="local.svg">` referencing a local SVG file smaller than 8 KB:
+- Replaces the `<img>` tag with the full `<svg>` XML content inline.
+- Strips the `<?xml ...?>` processing instruction (invalid in HTML5).
+- Merges the `<img>`'s `class` attribute into the `<svg>` root element's `class`.
+- Non-empty `alt` → `aria-label="..."` + `role="img"` on `<svg>`.
+  Empty `alt` → `aria-hidden="true"` (decorative icon).
+- Copies `width`/`height` from `<img>` to `<svg>` when the SVG root lacks them.
+- SVGs ≥ 8 KB are skipped and fingerprinted as external files instead.
+
+Benefits: eliminates one HTTP request per icon, enables CSS styling of SVG internals
+(fill, stroke), and removes small icon files from S3 output entirely. Runs in the
+normal build pipeline only (skipped when `-inline-assets` is set, where
+`inlineLocalImages` already handles SVGs as data URIs).
+
+### 4. JS size-threshold inlining with cross-page sharing awareness (`buildcmd.go` — `inlineSmallLocalScripts`, `collectSharedScripts`)
+
+For every `<script src="...">` referencing a local file below the threshold:
+- Replaces the tag with an inline `<script>` block containing the file's content.
+- `type="module"` scripts are always skipped (module scoping/`import` semantics break
+  when inlined).
+- Files at or above the threshold stay external and are fingerprinted.
+
+**Flags:**
+- **`-js-inline-threshold`** (default 8192 bytes; set 0 to disable) — applies to all scripts,
+  or only to single-page scripts when `-js-shared-inline-threshold` is also set.
+- **`-js-shared-inline-threshold`** (default -1 = disabled) — when set to a value ≥ 0,
+  scripts that appear on **more than one rendered page** use this (lower) threshold instead
+  of `-js-inline-threshold`. Set to 0 to never inline shared scripts (cache all of them).
+  Set to 8192 to inline small shared utilities but cache larger shared scripts like ask.js.
+
+**Cross-page analysis pre-pass (`collectSharedScripts`):** After all regular pages are
+rendered (before `writePages`), `collectSharedScripts` scans every rendered HTML string with
+`scriptTagRE` and counts how many pages reference each local script. Scripts with a count > 1
+are placed in `buildOptions.sharedScripts`. Post pages and paginated pages inherit the same
+base layout, so the regular-page analysis correctly identifies shared scripts for all outputs.
+
+**Why this matters:** A script on every page (e.g. an ask-widget JS) benefits from CloudFront
+caching — one request per browser session shared across all pages. A script on one page
+benefits from inlining — no extra HTTP request, no cross-page caching opportunity lost.
+The default (`-1`) preserves the original behaviour: threshold applies uniformly.
+
+**`defer` semantics when inlining:** Inlined scripts lose the `defer` attribute and run
+synchronously. Scripts inlined in `<head>` must handle early execution (via `DOMContentLoaded`
+or similar); scripts inlined in `<body>` are safe since the preceding DOM is already parsed.
+
+Runs after CSS transforms and SVG inlining, before LQIP and fingerprinting. Since
+`assetusage.Validate()` runs on pre-transform HTML, the original `<script src>` tags are
+still present at validation time — no change needed to asset validation.
+
+### 4a. Script preload injection (`transform.go` — `injectCachedScriptPreloads`)
+
+Runs immediately after the JS inlining step. For every local `<script src="...">` that
+survived inlining (will be served as a separate cached file), injects a
+`<link rel="preload" as="script" href="...">` before `</head>`. The fingerprinting step
+then rewrites both the preload hint and the script tag to the same content-hashed filename,
+so the browser's preload cache fires exactly when the deferred script is encountered —
+typically 100-300 ms earlier on cold page loads. External CDN scripts and already-present
+preloads are skipped. This runs unconditionally (no flag); it is always beneficial when
+external local scripts exist.
+
+### 4b. Default lazy-loading for non-eager images (`transform.go` — `injectDefaultLazyLoading`)
+
+Runs after SVG inlining (so icons already converted to inline `<svg>` are
+correctly skipped) and before LQIP. Adds `loading="lazy"` to every `<img>`
+that doesn't already declare a `loading` attribute. Templates opt an image
+out of the default (typically above-the-fold content, and a prerequisite for
+LQIP below) by setting `loading="eager"` explicitly; an image with any
+existing `loading` value (`eager`, `lazy`, or otherwise) is left untouched.
+Runs unconditionally (no flag) — like script preload injection, this is
+always beneficial and never load-order breaking.
+
+**The page's first `<img>` is exempt** (capability `lcp-image-priority`). It
+gets `fetchpriority="high"` and `decoding="async"`, and **no** `loading`
+attribute at all. Lazy-loading it was this transform's own anti-pattern: the
+first image is the typical Largest-Contentful-Paint candidate, and
+`loading="lazy"` means the browser does not request it until layout has run, so
+the default made the one image that should have been prioritised the one that
+measured slowest. ffreis-editify, which declares `loading=` in no template at
+all, shipped `loading="lazy"` on its hero purely because of this default.
+
+No `loading` value is written for it on purpose: absent is eager to every
+browser, while writing `loading="eager"` would opt the image into LQIP
+placeholder generation below — a separate behaviour change. An authored
+`loading="lazy"` on the first image is still respected here; the
+`lcp-image-not-lazy` convention gate reports it, so the decision is made in
+review rather than by a transform.
+
+### 5. LQIP — blur-up placeholders for above-fold images (`lqip.go`)
+
+For every `<img loading="eager" src="local.file">` (raster only — SVGs skipped):
+- Decodes the image, scales to 20 px wide (nearest-neighbour), encodes as quality-20 JPEG.
+- Replaces `src` with the base64 data URI (shows the blurry thumbnail immediately),
+  moves the original path to `data-src`.
+- Adds `class="lqip-pending"` (CSS: `filter: blur(8px); transition: filter .3s`).
+- Injects one `<style>` block and one `<script>` block per page: the script swaps in
+  the full image (from `data-src`) when it loads, removing the blur class.
+
+Requires `golang.org/x/image/webp` for WebP decode. JPEG and PNG use stdlib.
+Runs before fingerprinting so `data-src` gets fingerprinted to the hashed filename.
+
+### 6. Small raster image inlining (`buildcmd.go` — `inlineSmallLocalRasterImages`)
+
+Optional; controlled by **`-raster-inline-threshold`** (default 0 = disabled).
+
+For every `<img src="...">` whose src is a local raster file smaller than the threshold:
+- Replaces `src` with a base64 data URI (same mechanism as `-inline-assets` images).
+- Skips images whose `src` is already a data URI (i.e., LQIP-processed images).
+- Skips SVG files (handled by `inlineLocalSVGs` above).
+- Runs **after** LQIP so the `isDataURI` guard correctly excludes LQIP placeholders.
+
+Trade-off: inlined images cannot be cached separately from the HTML page. Appropriate for
+tiny icons (< 4 KB) that change with every deploy. Large images should stay external.
+
+### 7. Asset fingerprinting (`fingerprint.go`)
+
+Rewrites all local asset references to content-hashed filenames:
+`portrait.webp` → `portrait.a1b2c3d4.webp` (SHA-256 of file, first 8 hex chars).
+
+The packer (`ffreis-website-packer`) assigns `Cache-Control: immutable` (1 year) to
+files whose names match `[._-][a-f0-9]{8,}[._-]`, so fingerprinted assets are
+automatically cached long-term. Fingerprinting covers: `<img src>`, `<img data-src>`
+(LQIP), `<link rel="preload" href>`, `<link rel="icon" href>` (also matches
+`apple-touch-icon`), `<link rel="manifest" href>`, `<script src>`, and
+`url()` inside inline `<style>` blocks. Data URIs and external URLs are left unchanged.
+
+Only fingerprinted copies are written to the output directory. Originals (css/, fonts/,
+images/, js/) are **not** copied to dist — only `ld/` (JSON-LD), `.well-known/` (e.g.
+`security.txt`), and root discovery files (`favicon.ico`, `robots.txt`, `llms.txt`,
+`humans.txt`) are copied wholesale, if present in `src/assets/`. This prevents dead
+unreferenced files from accumulating in S3.
+
+`manifest.json` and `site.webmanifest` are handled differently from the other
+discovery files: they are **not** copied wholesale, because their `icons[].src`
+entries name other local assets that must stay in sync with those assets'
+fingerprinted filenames (`writeManifestFiles` in `assets.go`, called from
+`writePages` once `basePath` is known). Each file (if present) is parsed as
+JSON, every `icons[].src` is fingerprinted via the same mechanism as HTML
+references (`fingerprintManifestIcons` in `fingerprint.go`), the referenced
+icon files are copied to their hashed paths alongside the page-referenced
+assets, and the rewritten JSON — unchanged if there is no `icons` key — is
+written to dist. A manifest with no icons, an empty icons array, or invalid
+JSON is left as-is rather than failing the build.
+
+A local CSS/JS file under `src/assets/` must be reachable from at least one rendered
+page (directly, or transitively via `@import`/`import`/`export from`) or the build fails
+with an unused-asset error (`internal/assetusage`). Two flags narrow this check:
+
+- **`-assets-ignore <glob,glob,...>`** (comma-separated `path.Match` globs, relative to
+  the assets dir) — exempts matching paths (e.g. `js/examples/*.js`) from the unused-asset
+  check entirely. Does not exempt a path that is referenced but missing — that still
+  fails as a broken link, never silently ignored.
+- **`-passthrough-files <path,path,...>`** (comma-separated, relative to the assets dir,
+  each a file or directory) — copies the extra paths verbatim to dist, the same way the
+  hardcoded well-known files (`favicon.ico`, `robots.txt`, ...) are. For files that
+  aren't reachable through the template pipeline at all (e.g. a legacy static demo page,
+  or a downloadable PDF only ever linked via `<a href>`) rather than merely exempt from
+  the usage check. The same list is also passed to `internal/linkcheck`, so a template
+  that links to one of these paths with a real `<a href>` is not reported as a broken
+  link — `collectReachable` only ever indexes generated `*.html` pages, so without this
+  a passthrough file you actually link to would fail the build despite existing.
+  Unlike the hardcoded well-known files, which are skipped when absent, **a declared
+  passthrough path that does not exist fails the build** (all missing entries are
+  reported at once, naming the assets dir they were resolved against). That strictness
+  is what makes the link-check exemption safe to grant by declaration: were a missing
+  path dropped silently, a typo would skip the copy *and* exempt the `<a href>`, shipping
+  a dead download that neither gate caught.
+
+### 8. External asset mirroring (flag: `-mirror-external-assets`)
+
+Optional; downloads external CSS/JS/images and rewrites URLs to local copies.
+Also processes `url()` references inside inline `<style>` blocks via `styleBlockRE`.
+
+### Full inlining (flag: `-inline-assets`, `internal/buildcmd/inlining.go` — `inlineLocalAssets`)
+
+An alternate pipeline, not an addition to the one above: when set, `transformPage` calls
+`inlineLocalAssets` instead of `applyPositionBasedTransforms` (step 1 through 4a never
+run). Inlines, regardless of document position: stylesheets (`inlineLocalStylesheets`,
+data-URI `url()` refs including fonts), scripts (`inlineLocalScripts`), icons
+(`inlineLocalIcons`), and images (`inlineLocalImages`) — producing a single
+self-contained HTML file with zero other local HTTP requests. Appropriate for
+single-page embeds or offline/intranet delivery where cross-page caching has no value.
+
+**Known limitation:** `-prune-unused-css-per-page` is not applied on this path —
+`inlineLocalStylesheets` inlines each stylesheet's full content with no token-matching
+step. A site built with both flags together still gets the unpruned, full stylesheet
+inlined. Fragment pages (above) are unaffected by this since they go through the
+position-based pipeline (`-inline-assets` is a separate, whole-page flag, not something
+a fragment page opts into on its own).
