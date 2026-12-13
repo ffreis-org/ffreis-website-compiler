@@ -40,6 +40,12 @@ jobs:
   docker:
     permissions:
       contents: read
+      # container-build.yml's build job declares `actions: read` as of the
+      # pin below (it had no job-level permissions block at the previous
+      # pin) -- a caller must grant a superset or GitHub refuses to start
+      # the run with a startup_failure, exactly as devops-pr-hygiene.yml's
+      # semantic-pr caller already documents.
+      actions: read
       packages: write
     uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@f242b1658da7d139e40d8e6c3fd6c9c94834f013
     with:
