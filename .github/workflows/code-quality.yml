@@ -38,4 +38,4 @@ jobs:
       goprivate: "github.com/ffreis-org/*"
     secrets:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}

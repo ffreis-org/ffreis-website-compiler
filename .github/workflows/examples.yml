@@ -46,4 +46,4 @@ jobs:
           -assets-dir ./examples/hello-world/src/assets \
           -out /tmp/example-explicit
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}

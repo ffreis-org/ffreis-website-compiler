@@ -33,4 +33,4 @@ jobs:
       # added it.
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}

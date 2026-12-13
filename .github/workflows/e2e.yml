@@ -56,4 +56,4 @@ jobs:
       artifact-name: "built-site"
       artifact-path: "/tmp/dist"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}

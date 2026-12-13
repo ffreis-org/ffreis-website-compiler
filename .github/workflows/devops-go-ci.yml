@@ -40,7 +40,7 @@ jobs:
       # named passthrough below is required, not optional.
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
 
   fmt:
     uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-fmt.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
@@ -63,7 +63,7 @@ jobs:
       working-directory: "."
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
 
   test:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
@@ -82,7 +82,7 @@ jobs:
       run-govulncheck: false
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
 
   # Whole-module (./...) line-coverage gate. Threshold 68, not the fleet's
   # usual 75: this is a real, currently-passing floor (measured 75.6% after
@@ -102,7 +102,7 @@ jobs:
       coverage-threshold: 68
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
 
   # Replaces the old vacuous "integration" job (go-test.yml + test-tags:
   # integration): zero files anywhere carry the //go:build integration tag,
@@ -121,4 +121,4 @@ jobs:
       coverage-threshold: 75
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}

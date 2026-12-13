@@ -70,7 +70,7 @@ jobs:
       source-root: "."
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
 
   govulncheck:
     permissions:
@@ -83,7 +83,7 @@ jobs:
       # the private ffreis-seo-core dependency -- see go.mod's comment.
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
 
   semgrep:
     permissions:
@@ -122,7 +122,7 @@ jobs:
       working-directory: "."
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
 
   snyk:
     if: false
