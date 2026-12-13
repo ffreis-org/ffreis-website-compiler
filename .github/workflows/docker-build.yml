@@ -25,45 +25,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # KNOWN GAP (container goprivate): the BuildKit secret-mount support this
-  # job needs DOES now exist upstream (ffreis-workflows-container #75,
-  # f242b16, on that repo's main), and wiring it here was attempted on this
-  # branch. It is left unwired because calling that pin fails before any job
-  # is created -- GitHub reports only "this run likely failed because of a
-  # workflow file issue", with zero jobs and no retrievable annotation.
-  #
-  # Ruled out by measurement, not assumption:
-  #   * caller/callee permissions -- the pin added a job-level block
-  #     requesting `actions: read` that the previous pin had no equivalent
-  #     for; granting it moved the conclusion from startup_failure to
-  #     failure, so it was ONE real cause but not the last one;
-  #   * the callee is valid (actionlint clean) and its `uses:` refs are
-  #     SHA-pinned identically to the working older pin;
-  #   * both ffreis-workflows-{container,general} are genuinely
-  #     FelipeFuhr-owned and public, and the ref resolves without a redirect;
-  #   * org and repo Actions policy allow all actions and reusable workflows;
-  #   * naming both declared secrets (GIT_AUTH_TOKEN + REGISTRY_TOKEN)
-  #     instead of only GIT_AUTH_TOKEN did not help, so the explicit-vs-
-  #     `inherit` difference is not sufficient on its own.
-  #
-  # f242b16 has no other consumer anywhere in the fleet, so the pin itself
-  # is unexercised. Container builds are independently red fleet-wide
-  # (ffreis-latex-compiler's have failed since 2026-08-01), so this is a
-  # pre-existing gap rather than a regression -- reverted to main's working
-  # pin here so the goprivate fix for e2e/examples/codeql can land, and
-  # worth its own isolated investigation against the upstream repo.
   docker:
     permissions:
       contents: read
+      # Required by the callee's own job-level block. A reusable workflow's
+      # job cannot request a permission the CALLER did not grant: the run is
+      # rejected at compile time with zero jobs and no annotation, which
+      # surfaces only as "this run likely failed because of a workflow file
+      # issue". This grant is what makes the f242b16 pin callable at all.
+      actions: read
       packages: write
-    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@9de70bedfbb3de1cb0dfb5a4943b44c9fcf81042
+    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@f242b1658da7d139e40d8e6c3fd6c9c94834f013
     with:
       image: "website-compiler-cli"
       containerfile: "containers/Dockerfile.cli"
       context: "."
       skip-if-missing: true
       push: false
+      # GOPRIVATE matches the `goprivate:` input every other workflow in
+      # this repo passes. It keeps the private org path off the public
+      # module proxy and sum db; go.sum still pins the hashes, so dropping
+      # the sum db costs no verification here.
       build-args: |-
         BUILDER_IMAGE=${{ vars.WEBSITE_COMPILER_BUILDER_IMAGE || 'golang:1.25.8-bookworm' }}
         RUNTIME_IMAGE=${{ vars.WEBSITE_COMPILER_RUNTIME_IMAGE || 'debian:bookworm-slim' }}
-    secrets: inherit
+        GOPRIVATE=github.com/ffreis-org/*
+    # Named explicitly rather than `secrets: inherit`. `inherit` forwards the
+    # caller's secrets BY NAME, and no secret named GIT_AUTH_TOKEN exists on
+    # this repo -- so the callee received an empty string, passed no
+    # --secret to the build, and the Containerfile's `[ -s ... ]` guard
+    # silently fell through to an unauthenticated `go build`. That failed on
+    # the private ffreis-seo-core dep with "could not read Username", which
+    # reads like missing wiring rather than an empty secret.
+    #
+    # _ORG, not the bare FLEET_READ_TOKEN: these are fine-grained PATs bound
+    # to exactly one resource owner, and ffreis-seo-core lives in the
+    # ffreis-org org. The bare alias still points at the FelipeFuhr-account
+    # variant from before this repo was transferred. See PR #186.
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
