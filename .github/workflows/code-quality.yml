@@ -32,6 +32,11 @@ jobs:
       contents: read
     uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-sonar.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
+      # Pinned to GitHub-hosted: this callee's `runner` input defaults to
+      # '["self-hosted","local"]', and the homelab pool cannot keep up --
+      # the job queues, then `cancel-in-progress` kills it on the next push,
+      # so the gate never reports. See this PR's description.
+      runner: '["ubuntu-latest"]'
       go-version: "1.25"
       # Sonar's Go analysis builds the module, so it needs to resolve the
       # private ffreis-seo-core dependency -- see go.mod's comment.

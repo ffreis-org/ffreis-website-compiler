@@ -23,6 +23,11 @@ jobs:
       contents: read
     uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-lefthook.yml@2d9a75d86fa598abb1af07f5ca5bba9e4665f3c2 # v2.2.0
     with:
+      # Pinned to GitHub-hosted: this callee's `runner` input defaults to
+      # '["self-hosted","local"]', and the homelab pool cannot keep up --
+      # the job queues, then `cancel-in-progress` kills it on the next push,
+      # so the gate never reports. See this PR's description.
+      runner: '["ubuntu-latest"]'
       working-directory: "."
       go-version: "1.25.8"
       lefthook-bootstrap-command: "make lefthook-bootstrap"
