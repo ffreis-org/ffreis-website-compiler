@@ -95,6 +95,15 @@ var registry = map[string]Rule{
 	ruleNameNoMixedAuthStates:      ruleNoMixedAuthStates,
 	ruleNameNoHTMLExtensionURLs:    ruleNoHTMLExtensionURLs,
 	ruleNameResolvableAssetRefs:    ruleResolvableAssetRefs,
+
+	// SEO / Core Web Vitals (rules_seo.go). Opt-in per site like every rule
+	// above: a site adopts one by naming it in its conventions.yaml.
+	ruleNameCanonicalSelfReferential: ruleCanonicalSelfReferential,
+	ruleNameImageDimensions:          ruleImageDimensions,
+	ruleNameFontDisplayDeclared:      ruleFontDisplayDeclared,
+	ruleNameHeadingOrder:             ruleHeadingOrder,
+	ruleNameIndexable:                ruleIndexable,
+	ruleNameSocialPreviewComplete:    ruleSocialPreviewComplete,
 }
 
 // RuleNames returns every known rule name, sorted.

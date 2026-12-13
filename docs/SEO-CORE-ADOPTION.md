@@ -116,7 +116,11 @@ the test file. Nothing to do here beyond the rename.
    with `normaliseRuntimePrefixes`, `hasRuntimePrefix` and the `skipRules`
    struct, and the 8 tests that pin them.
 3. Take the `#159` wording fix into `rules_cleanurls.go`.
-4. Re-sync `pkg/conventions`' registry so `RuleNames()` reports 16 rules.
+4. Re-sync `pkg/conventions`' registry so `RuleNames()` reports every rule
+   this package has. Every "16 rules" figure in this file is the count as
+   measured at the time of the adoption attempt; `internal/conventions` has
+   since grown the SEO/Core-Web-Vitals set in `rules_seo.go` and reports 23,
+   so the gap to close is larger than it was.
 
 Until then, `internal/conventions` and `internal/linkcheck` stay here. Do not
 "adopt" them by deleting local behaviour to match the library — that is a
