@@ -46,6 +46,13 @@ RUN --mount=type=secret,id=github_token \
 
 FROM ${RUNTIME_IMAGE}
 
+# DL3008 (pin apt versions) is waived deliberately: these are Debian
+# base-image packages whose available versions change with every bookworm
+# point release, so a pin here breaks the build on each base bump rather
+# than making it reproducible -- RUNTIME_IMAGE is the pin that actually
+# fixes this layer. The directive must sit immediately above the
+# instruction, with no comment between it and the RUN.
+# hadolint ignore=DL3008
 RUN apt-get update   && apt-get install -y --no-install-recommends ca-certificates   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace
