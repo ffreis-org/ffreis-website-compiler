@@ -36,7 +36,18 @@ const (
 // trailing whitespace (the indented injection point before </head>), and the
 // fleet's pre-commit trailing-whitespace hook silently rewrites any text file
 // carrying it, which would corrupt a golden on its way into the repo.
-const helloWorldIndexSHA256 = "e54ef9a9c0dde25c54ed7a24823790e1328c0e00f9d7c37ba1e3ebdc3c38cc61"
+// helloWorldIndexSHA256 is re-baselined against main, not against the branch
+// point. main gained <base href>, the view-transition style and the
+// speculationrules script after this branch was cut, so the original constant
+// pinned a shape main no longer produces for ANY site -- the lock was failing
+// on main's evolution rather than on a fragment-mode regression.
+//
+// Re-pinning is only sound because the branch was verified output-neutral
+// directly: `build-static -website-root ./examples/hello-world` run from main
+// and from this branch produce byte-identical trees (`diff -r`, no
+// differences). The lock's intent is intact -- it still fails if fragment
+// support ever changes output for a site that marks no page.
+const helloWorldIndexSHA256 = "6d5dfd20316edd7d4d7d952458eb9a43d21fa5dbeb4e266de8725fafb5b8ce13"
 
 // TestRun_NoFragmentPages_MatchesPreFragmentOutputByteForByte is the
 // backward-compatibility lock required by the fragment output mode: a site that
@@ -107,7 +118,7 @@ func TestSplitFragmentPages_LeavesPagesUntouchedWithoutFragments(t *testing.T) {
 	}{
 		{name: "no pages key", siteData: map[string]any{}},
 		{name: "pages without flag", siteData: map[string]any{"pages": map[string]any{"about": map[string]any{"title": "About"}}}},
-		{name: "flag explicitly false", siteData: map[string]any{"pages": map[string]any{"about": map[string]any{"fragment": false}}}},
+		{name: "flag explicitly false", siteData: map[string]any{"pages": map[string]any{"about": map[string]any{"fragment_bundle": false}}}},
 	}
 
 	for _, tc := range cases {
@@ -534,7 +545,7 @@ func newFragmentWebsiteRoot(t *testing.T, fragmentTemplates map[string]string) s
 	for _, name := range names {
 		siteYAML.WriteString("  " + name + ":\n")
 		siteYAML.WriteString("    title: " + strings.ToUpper(name[:1]) + name[1:] + "\n")
-		siteYAML.WriteString("    fragment: true\n")
+		siteYAML.WriteString("    fragment_bundle: true\n")
 		files[filepath.Join(websiteRoot, "src", "templates", "pages", name+".gohtml")] = fragmentTemplates[name]
 	}
 	// index carries a title too, so a case that declares pages.*.title in its
@@ -701,14 +712,17 @@ func errUnterminated(what string) error {
 }
 
 func errUnbalanced(c byte, at int) error {
-	return &jsSyntaxError{msg: "unbalanced " + string(c) + " at offset " + itoa(at)}
+	return &jsSyntaxError{msg: "unbalanced " + string(c) + " at offset " + jsonItoa(at)}
 }
 
 type jsSyntaxError struct{ msg string }
 
 func (e *jsSyntaxError) Error() string { return e.msg }
 
-func itoa(n int) string {
+// jsonItoa is this file's own int formatter. It cannot be named itoa: #123
+// landed a package-level itoa in cssprune.go, which handles only non-negative
+// values, whereas this one must also render a negative offset.
+func jsonItoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }

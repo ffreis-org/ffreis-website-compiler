@@ -39,21 +39,52 @@ type buildOptions struct {
 	sharedScripts              map[string]bool // populated at runtime by collectSharedScripts
 	embedFonts                 bool
 	inlineBodyCSS              bool
-	rasterInlineThreshold      int
-	siblingBasePaths           []string
-	mirrorExternalAssets       bool
-	mirroredAssetsDir          string
-	enableSanity               bool
-	strictContract             bool
-	cleanURLs                  bool
-	runOutputTests             bool
-	outputTestManifest         string
+	// cssPrune, when enabled, drops CSS rules from an inlined <head> stylesheet
+	// whose selectors don't match anything in that specific page's rendered
+	// HTML — so a page carries only the CSS it actually needs instead of a
+	// shared stylesheet's full contents. See cssprune.go. Off by default:
+	// this changes page output, so sites opt in deliberately.
+	cssPrune cssPruneOptions
+	// cssSafelistPath is the resolved path to the safelist YAML file (flag
+	// override or the <website-root>/src/data/css-safelist.yaml default).
+	// Loaded into cssPrune.safelist by loadCSSSafelist in prepareBuild, once
+	// resolveBuildPaths has determined the data dir.
+	cssSafelistPath string
+	// assetsIgnore lists glob patterns (path.Match syntax, matched against a
+	// local CSS/JS file's path relative to assetsDir — e.g. "js/examples/*.js")
+	// that validateAssetUsage exempts from its unused-asset check: files the
+	// site genuinely keeps for a reason other than a page loading them (type
+	// declarations, example/test scripts a different tool runs), which would
+	// otherwise fail the build just for sitting in assetsDir unreferenced.
+	assetsIgnore []string
+	// passthroughFiles lists extra paths (relative to assetsDir, files or
+	// directories) copied verbatim into the output alongside the hardcoded
+	// well-known list (favicon.ico, robots.txt, sitemap.xml, llms.txt,
+	// humans.txt, ld/, .well-known/) — e.g. a static demo page that isn't a
+	// compiler-rendered template and has no other way to reach the output.
+	passthroughFiles      []string
+	rasterInlineThreshold int
+	siblingBasePaths      []string
+	runtimePrefixes       []string
+	mirrorExternalAssets  bool
+	mirroredAssetsDir     string
+	enableSanity          bool
+	strictContract        bool
+	runOutputTests        bool
+	outputTestManifest    string
 	// disabledSections lists content sections (see sectionTable in sections.go
 	// for the current set) to hide: their pages, nav/footer entries, home-page
 	// blocks, and sitemap URLs are omitted. Injected into siteData as
 	// sections.<name>: false AFTER contract validation, so it needs no contract
 	// entry and cannot dangle.
 	disabledSections []string
+	// recaptchaSiteKey overrides the recaptcha_site_key site-data value for this
+	// build — e.g. a dev deployment using Google's always-passing test key while
+	// the data repo carries the production key. Written into siteData AFTER
+	// contract validation, so it needs no contract entry and cannot trip the
+	// strict site-data layer merge, which rejects the same scalar being defined
+	// by two layers. Empty (the default) leaves the data-repo value in place.
+	recaptchaSiteKey string
 	// basePath mirrors site_data["base_path"] (e.g. "/en") and is populated by
 	// the build command after siteData is loaded. It is prepended to absolute
 	// asset references emitted by fingerprintLocalAssets so they remain
@@ -107,16 +138,25 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	fs.IntVar(&opts.jsSharedInlineThreshold, "js-shared-inline-threshold", -1, "for JS files referenced by more than one page, only inline if smaller than this many bytes; -1 to disable (all JS uses -js-inline-threshold regardless of page count)")
 	fs.BoolVar(&opts.embedFonts, "embed-fonts", false, "embed font files (woff2/woff/ttf/otf/eot) as base64 data URIs in inlined CSS; eliminates font files from dist but increases HTML size")
 	fs.BoolVar(&opts.inlineBodyCSS, "inline-body-css", false, "inline body <link rel=stylesheet> as <style> blocks instead of deferred external links; eliminates CSS files from dist but prevents cross-page CSS cache reuse")
+	fs.BoolVar(&opts.cssPrune.enabled, "prune-unused-css-per-page", false, "drop CSS rules from an inlined <head> stylesheet whose selectors don't match anything in that page's rendered HTML, so each page's inline <style> carries only what it needs; see -css-safelist for classes/attributes a client script adds after load, which must be declared there or their rules will be pruned")
+	var cssSafelistFlag string
+	fs.StringVar(&cssSafelistFlag, "css-safelist", "", "path to a YAML file listing selector substrings (class/attribute patterns a client script toggles after load, e.g. .active, [hidden]) that -prune-unused-css-per-page always keeps regardless of static HTML presence; defaults to <website-root>/src/data/css-safelist.yaml if present")
 	fs.IntVar(&opts.rasterInlineThreshold, "raster-inline-threshold", 0, "inline local raster <img> files smaller than this many bytes as base64 data URIs; 0 to disable; skips LQIP-processed images and SVGs")
 	var siblingBasePathsFlag string
 	fs.StringVar(&siblingBasePathsFlag, "sibling-base-paths", "", "comma-separated URL prefixes of sibling deployments sharing the same CloudFront distribution (e.g. 'en,jp'); links under these prefixes are skipped by the internal link checker")
+	var runtimePrefixesFlag string
+	fs.StringVar(&runtimePrefixesFlag, "runtime-prefixes", "", "comma-separated URL prefixes served by a non-static origin behind the same hostname (e.g. '/api/'); links under these prefixes are skipped by the internal link checker because no file is ever compiled for them. Merged with any declared in site data under runtime_prefixes. A bare '/' is rejected")
 	var disableSectionsFlag string
 	fs.StringVar(&disableSectionsFlag, "disable-sections", "", disableSectionsHelpText())
+	fs.StringVar(&opts.recaptchaSiteKey, "recaptcha-site-key", "", "override the recaptcha_site_key value coming from site data (e.g. Google's always-passing test key on a dev build while the data repo holds the production key); injected after contract validation, so it needs no contract entry and cannot conflict with the strict site-data layer merge; empty leaves the site-data value in place")
+	var assetsIgnoreFlag string
+	fs.StringVar(&assetsIgnoreFlag, "assets-ignore", "", "comma-separated glob patterns (path.Match syntax, relative to the assets dir — e.g. 'js/examples/*.js,js/ports/*.js') exempting local css/js files from the unused-asset check: files kept for a reason other than a page loading them (type declarations, scripts a different tool runs)")
+	var passthroughFilesFlag string
+	fs.StringVar(&passthroughFilesFlag, "passthrough-files", "", "comma-separated extra paths (relative to the assets dir, files or directories) copied verbatim into the output alongside the built-in well-known list (favicon.ico, robots.txt, sitemap.xml, llms.txt, humans.txt, ld/, .well-known/) — e.g. a static demo page that isn't a compiler-rendered template")
 	fs.BoolVar(&opts.mirrorExternalAssets, "mirror-external-assets", false, "download external css/js/image/font assets into output and rewrite references to local copies")
 	fs.StringVar(&opts.mirroredAssetsDir, "mirrored-assets-dir", "external", "subdirectory inside output for mirrored external assets")
 	fs.BoolVar(&opts.enableSanity, "sanity", true, "fail the build if generic sanity checks fail (site contract + invariants + asset reachability)")
 	fs.BoolVar(&opts.strictContract, "strict-contract", true, "fail if any allowed contract path is not referenced by any template (disable for local dev with in-progress templates)")
-	fs.BoolVar(&opts.cleanURLs, "clean-urls", false, "output each page as <name>/index.html instead of <name>.html for extension-free URLs; updates sitemap accordingly")
 	fs.BoolVar(&opts.runOutputTests, "run-output-tests", false, "run the website-owned compiled-output manifest after a successful build")
 	fs.StringVar(&opts.outputTestManifest, "output-test-manifest", "", "website-owned output test manifest; defaults to tests/output.yaml under website-root when -run-output-tests is set")
 	fs.StringVar(&opts.postsDir, "posts-dir", "", "path to blog posts directory (posts/<slug>/index.md layout); enables Markdown blog post generation and RSS feed when set")
@@ -134,23 +174,37 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	fs.StringVar(&opts.trackerCDNBase, "tracker-cdn-base", "", "override the CDN base URL for the SDK script (defaults to https://cdn.ffreis.com)")
 	fs.BoolVar(&opts.devData, "dev-data", false, "inject window.__devBuild JSON before </head> on every page; for dev.ffreis.com only — never pass on prod builds")
 
+	// -clean-urls is accepted and ignored, not deleted outright. Extension-free
+	// output is unconditional now, but ffreis-website-deployer passes this flag
+	// UNCONDITIONALLY (deploy.yml, hardcoded — not read from inventory), so simply
+	// removing it would fail every deploy with "flag provided but not defined" the
+	// moment any site pinned this version. Dropping it from the deployer instead
+	// is worse: an older pinned compiler defaults to FLAT output without it, so
+	// that change silently reshapes the URLs of every site still on v1.x.
+	//
+	// Accepting it costs nothing and removes the alternative anyway: there is no
+	// value of this flag that produces flat output. `-clean-urls=false` is a hard
+	// error rather than a silent no-op, because it is the one spelling that asks
+	// for the behaviour that no longer exists, and answering it with silence is
+	// how a caller ends up believing it got what it asked for.
+	//
+	// Remove this flag once the deployer stops passing it AND no inventory entry
+	// pins a compiler older than this release.
+	cleanURLsCompat := fs.Bool("clean-urls", true,
+		"deprecated and ignored: extension-free URLs are unconditional. Accepted so existing callers keep working; -clean-urls=false is rejected")
+
 	if err := fs.Parse(args); err != nil {
 		return buildOptions{}, err
 	}
 
-	// Anti-leak guard: reject /mock/ paths when content-source is prod (the default).
-	// This makes it impossible to bake mock content into a prod build by accident.
-	if opts.contentSource != "mock" {
-		for _, p := range []string{opts.postsDir, opts.projectsFile, opts.coursesFile, opts.listingsFile} {
-			if strings.Contains(p, "/mock/") || strings.HasSuffix(p, "/mock") {
-				return buildOptions{}, fmt.Errorf(
-					"content path %q contains /mock/ but --content-source=%q: "+
-						"mock content cannot be used in a prod build; "+
-						"pass --content-source=mock to enable mock content",
-					p, opts.contentSource,
-				)
-			}
-		}
+	if !*cleanURLsCompat {
+		return buildOptions{}, fmt.Errorf("-clean-urls=false is no longer supported: " +
+			"every page but the index is emitted as <name>/index.html and served extension-free. " +
+			"Remove the flag; authored .html hrefs are rewritten automatically")
+	}
+
+	if err := validateMockContentPaths(opts); err != nil {
+		return buildOptions{}, err
 	}
 
 	if assetsDirFlag == "" && siteDirFlag != "" {
@@ -158,23 +212,50 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	}
 	opts.assetsDir = assetsDirFlag
 	opts.templatesDir = templatesDirFlag
+	opts.cssSafelistPath = cssSafelistFlag
 
-	if siblingBasePathsFlag != "" {
-		for _, s := range strings.Split(siblingBasePathsFlag, ",") {
-			s = strings.TrimSpace(s)
-			if s != "" {
-				opts.siblingBasePaths = append(opts.siblingBasePaths, s)
-			}
-		}
-	}
-
-	for _, s := range strings.Split(disableSectionsFlag, ",") {
-		if s = strings.TrimSpace(s); s != "" {
-			opts.disabledSections = append(opts.disabledSections, s)
-		}
-	}
+	opts.siblingBasePaths = splitCommaList(siblingBasePathsFlag)
+	opts.runtimePrefixes = splitCommaList(runtimePrefixesFlag)
+	opts.disabledSections = splitCommaList(disableSectionsFlag)
+	opts.assetsIgnore = splitCommaList(assetsIgnoreFlag)
+	opts.passthroughFiles = splitCommaList(passthroughFilesFlag)
 
 	return opts, nil
+}
+
+// validateMockContentPaths is the anti-leak guard: it rejects any /mock/
+// content path when content-source is prod (the default), so mock data
+// cannot be baked into a prod build by accident.
+func validateMockContentPaths(opts buildOptions) error {
+	if opts.contentSource == "mock" {
+		return nil
+	}
+	for _, p := range []string{opts.postsDir, opts.projectsFile, opts.coursesFile, opts.listingsFile} {
+		if strings.Contains(p, "/mock/") || strings.HasSuffix(p, "/mock") {
+			return fmt.Errorf(
+				"content path %q contains /mock/ but --content-source=%q: "+
+					"mock content cannot be used in a prod build; "+
+					"pass --content-source=mock to enable mock content",
+				p, opts.contentSource,
+			)
+		}
+	}
+	return nil
+}
+
+// splitCommaList splits a comma-separated flag value into a trimmed,
+// empty-entry-free slice — shared by every flag that accepts a
+// comma-separated list (sibling base paths, disabled sections, assets-ignore
+// globs, passthrough files). Returns nil for an empty or all-empty input, so
+// an unset flag leaves the corresponding buildOptions field at its zero value.
+func splitCommaList(s string) []string {
+	var result []string
+	for _, item := range strings.Split(s, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			result = append(result, item)
+		}
+	}
+	return result
 }
 
 func resolveBuildPaths(opts buildOptions) (assetsDir string, templatesDir string, err error) {
@@ -237,7 +318,10 @@ func maybeCopyAssets(opts buildOptions, assetsDir string) error {
 	if err := checkRobotsTxtSafety(assetsDir, opts); err != nil {
 		return err
 	}
-	if err := copyStaticAssets(assetsDir, opts.outDir); err != nil {
+	if err := checkSitemapBasePath(assetsDir, opts); err != nil {
+		return err
+	}
+	if err := copyStaticAssets(assetsDir, opts.outDir, opts.passthroughFiles); err != nil {
 		return fmt.Errorf("copying assets: %w", err)
 	}
 	return nil

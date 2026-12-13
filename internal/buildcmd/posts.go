@@ -7,10 +7,11 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/ffreis-org/ffreis-seo-core/pkg/sitemap"
+
 	"ffreis-website-compiler/internal/posts"
 	"ffreis-website-compiler/internal/rss"
 	"ffreis-website-compiler/internal/sitegen"
-	"ffreis-website-compiler/internal/sitemap"
 )
 
 // postToMap converts a Post to the map[string]any shape expected by templates.
@@ -164,7 +165,7 @@ func renderAndWritePost(logger *slog.Logger, opts buildOptions, postTpl sitegen.
 		return nil, fmt.Errorf("rendering post %s: %w", post.Meta.Slug, err)
 	}
 
-	htmlOut, toCopy, err := transformPage(rendered.String(), opts, assetsDir, mirrorer)
+	htmlOut, toCopy, err := transformPage(rendered.String(), opts, assetsDir, "post", nil, mirrorer)
 	if err != nil {
 		return nil, fmt.Errorf("transforming post %s: %w", post.Meta.Slug, err)
 	}

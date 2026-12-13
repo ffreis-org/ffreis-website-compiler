@@ -102,7 +102,15 @@ func splitFragmentPages(pages []sitegen.PageTemplate, siteData map[string]any) (
 	keep := pages[:0:0]
 	for _, p := range pages {
 		pd, _ := pagesData[p.Name].(map[string]any)
-		if isFragment, _ := pd["fragment"].(bool); isFragment {
+		// NOTE: keyed on "fragment_bundle", deliberately NOT "fragment".
+		// pages.<name>.fragment: true already ships a different meaning --
+		// sitegen.templateEntryPoint renders that page standalone (no chrome)
+		// and it is still written as a normal flat file, which forma.ffreis.com
+		// depends on (see #170, "don't clean-URL-rewrite or base-href a flat
+		// fragment page"). Bundling those pages instead would silently delete
+		// output a live site fetches. Bundle membership is therefore its own
+		// opt-in, and a page may be both.
+		if isFragment, _ := pd["fragment_bundle"].(bool); isFragment {
 			fragments = append(fragments, p)
 			continue
 		}

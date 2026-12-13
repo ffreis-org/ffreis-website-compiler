@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path"
 	"regexp"
 	"strings"
@@ -182,7 +183,19 @@ func fingerprintLocalAssets(html, assetsDir, basePath string) (string, map[strin
 		return "", nil, fmt.Errorf("fingerprinting data-src: %w", err)
 	}
 
-	// <link rel="preload" href="...">, <link rel="icon" href="...">, <link rel="manifest" href="...">
+	// <link rel="preload" href="...">, <link rel="icon" href="...">,
+	// <link rel="manifest" href="...">, <link rel="stylesheet" href="...">
+	//
+	// The stylesheet case covers the deferred body-CSS path: a <head> stylesheet
+	// is inlined as a <style> block before this runs and has no href left to
+	// rewrite, but deferLocalStylesheets keeps a body stylesheet external as
+	// `media="print" onload="this.media='all'"` plus a <noscript> twin, and both
+	// of those still name a file. Without this step the href kept its original
+	// path while only fingerprinted copies get written to the output (see
+	// copyStaticAssets, which deliberately does not copy css/ wholesale) — so
+	// the documented "move the link to <body> to defer it" convention produced
+	// a 404 in production, with a green build, because nothing checks that a
+	// <link href> resolves in the output tree.
 	for _, step := range []struct {
 		re  *regexp.Regexp
 		ctx string
@@ -190,6 +203,7 @@ func fingerprintLocalAssets(html, assetsDir, basePath string) (string, map[strin
 		{preloadTagRE, "fingerprinting preload href"},
 		{iconTagRE, "fingerprinting icon href"},
 		{manifestTagRE, "fingerprinting manifest href"},
+		{stylesheetTagRE, "fingerprinting stylesheet href"},
 	} {
 		if html, err = fp.fingerprintHrefTags(html, step.re); err != nil {
 			return "", nil, fmt.Errorf("%s: %w", step.ctx, err)
@@ -228,7 +242,16 @@ func fingerprintLocalAssets(html, assetsDir, basePath string) (string, map[strin
 // referenced file is missing). Not every site declares icons — and a site
 // that does should not have its build broken by a malformed manifest, which
 // is a content problem for the browser to ignore, not a build one.
-func fingerprintManifestIcons(data []byte, assetsDir, basePath string, toCopy map[string]string) ([]byte, error) {
+//
+// An icon src that fails to resolve still gets a build-time warning via
+// logger (nil is fine — tests that don't care about this path just skip it):
+// resolve() silently leaves such a ref unchanged ("asset not found — leave
+// as-is"), which is correct for a build that must not break over a cosmetic
+// manifest icon, but previously left the mistake invisible until someone
+// noticed the 404 in production. manifestPath is the file's route (e.g.
+// "site.webmanifest"), named in the warning so a site with both
+// manifest.json and site.webmanifest can tell which one is broken.
+func fingerprintManifestIcons(data []byte, assetsDir, basePath, manifestPath string, toCopy map[string]string, logger *slog.Logger) ([]byte, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return data, nil
@@ -263,6 +286,9 @@ func fingerprintManifestIcons(data []byte, assetsDir, basePath string, toCopy ma
 		if newSrc != src {
 			icon["src"] = newSrc
 			changed = true
+		} else if logger != nil && !isExternalRef(src) && !isDataURI(src) {
+			logger.Warn("manifest icon src did not resolve to a local asset — left unchanged, will 404 in the compiled output",
+				"manifest", manifestPath, "src", src)
 		}
 	}
 

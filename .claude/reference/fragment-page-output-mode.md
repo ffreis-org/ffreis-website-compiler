@@ -14,14 +14,21 @@ backward-compatibility guarantee at the end.
 
 ### Opting a page in
 
-Set `fragment: true` on the page's entry in site data:
+> **`fragment_bundle` is not `fragment`.** `pages.<name>.fragment: true` is a
+> separate, already-shipped flag (#123): it renders a page without the site's
+> chrome but still writes it as a normal flat file, which forma.ffreis.com
+> fetches directly (see #170). Bundling is its own opt-in precisely so that
+> turning it on cannot delete output a live site depends on. A page may set
+> both: chrome-less flat file *and* a `<template>` entry in the bundle.
+
+Set `fragment_bundle: true` on the page's entry in site data:
 
 ```yaml
 pages:
   orders:
-    fragment: true
+    fragment_bundle: true
   profile:
-    fragment: true
+    fragment_bundle: true
 ```
 
 This follows the existing `pages.<name>.internal` convention exactly, including

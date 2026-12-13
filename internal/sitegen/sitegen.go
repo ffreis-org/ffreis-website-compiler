@@ -41,6 +41,47 @@ type SiteDataContractLoadResult struct {
 	DefaultPath string
 }
 
+// templateFuncMap is the single source of truth for every helper function
+// available to page templates. LoadPageTemplatesFromRoot parses templates with
+// it, and TemplateFunctionNames introspects it, so the `version --json`
+// capability manifest cannot drift from what is actually registered the way a
+// hand-maintained parallel list would.
+var templateFuncMap = template.FuncMap{
+	"dict":       dict,
+	"list":       list,
+	"safeHTML":   safeHTML,
+	"toJSON":     toJSON,
+	"dig":        dig,
+	"required":   required,
+	"trimSuffix": strings.TrimSuffix,
+	"trimPrefix": strings.TrimPrefix,
+	"has":        hasString,
+	"pageSlug":   pageSlugFunc,
+	"add":        add,
+	"sub":        sub,
+	"mul":        mul,
+	"div":        div,
+	"mod":        mod,
+	// Declared display order for a site-data collection, by each item's own
+	// `weight`. See sitegen_weight.go -- html/template cannot sort, so
+	// without these a collection needs a hand-maintained parallel list of
+	// slugs that silently drifts out of step with it.
+	"sortedKeysByWeight": sortedKeysByWeight,
+	"sortedByWeight":     sortedByWeight,
+}
+
+// TemplateFunctionNames returns the names of every template helper registered
+// in templateFuncMap, sorted alphabetically. A website's templates can only use
+// a helper if it appears here for the compiler build in use.
+func TemplateFunctionNames() []string {
+	names := make([]string, 0, len(templateFuncMap))
+	for name := range templateFuncMap {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // LoadPageTemplatesFromRoot parses the shared layout/partials plus each page template.
 // templatesRoot is expected to contain: layout/, partials/, pages/.
 func LoadPageTemplatesFromRoot(templatesRoot string) ([]PageTemplate, error) {
@@ -61,18 +102,7 @@ func LoadPageTemplatesFromRoot(templatesRoot string) ([]PageTemplate, error) {
 		parseFiles = append(parseFiles, partials...)
 		parseFiles = append(parseFiles, pageFile)
 
-		tpl, err := template.New("layout").Funcs(template.FuncMap{
-			"dict":       dict,
-			"list":       list,
-			"safeHTML":   safeHTML,
-			"toJSON":     toJSON,
-			"dig":        dig,
-			"required":   required,
-			"trimSuffix": strings.TrimSuffix,
-			"trimPrefix": strings.TrimPrefix,
-			"has":        hasString,
-			"pageSlug":   pageSlugFunc,
-		}).ParseFiles(parseFiles...)
+		tpl, err := template.New("layout").Funcs(templateFuncMap).ParseFiles(parseFiles...)
 		if err != nil {
 			return nil, err
 		}
@@ -277,12 +307,38 @@ func RenderPages(pages []PageTemplate, siteData map[string]any) (map[string]stri
 	renderedPages := make(map[string]string, len(pages))
 	for _, page := range pages {
 		var rendered bytes.Buffer
-		if err := page.Tmpl.ExecuteTemplate(&rendered, "layout", NewTemplateData(page.Name, siteData)); err != nil {
+		entry := templateEntryPoint(siteData, page.Name)
+		if err := page.Tmpl.ExecuteTemplate(&rendered, entry, NewTemplateData(page.Name, siteData)); err != nil {
 			return nil, fmt.Errorf("rendering %s.html: %w", page.Name, err)
 		}
 		renderedPages[page.Name] = rendered.String()
 	}
 	return renderedPages, nil
+}
+
+// templateEntryPoint returns the template name to execute for a page: by
+// default "layout" (base.gohtml's full page wrapper, which includes the
+// page's own content block), or the page's own name when site data sets
+// pages.<name>.fragment: true. A fragment page defines
+// {{define "<pageName>"}}...{{end}} directly instead of the wrapper's usual
+// content block, so it renders standalone with no head/nav/footer — for
+// embeddable widgets and demo snippets that must ship without the rest of
+// the site's chrome.
+func templateEntryPoint(siteData map[string]any, pageName string) string {
+	if IsPageFragment(siteData, pageName) {
+		return pageName
+	}
+	return "layout"
+}
+
+// IsPageFragment reports whether siteData marks pageName as
+// pages.<pageName>.fragment: true — mirrors IsPageInternal's shape for the
+// sibling compiler-managed page flag.
+func IsPageFragment(siteData map[string]any, pageName string) bool {
+	pagesData, _ := siteData["pages"].(map[string]any)
+	pageData, _ := pagesData[pageName].(map[string]any)
+	fragment, _ := pageData["fragment"].(bool)
+	return fragment
 }
 
 // FragmentContentBlocks lists the template block names a fragment page's inner
@@ -371,6 +427,21 @@ func ValidateSiteDataAndUsageFromRoot(templatesRoot string, siteDataResult SiteD
 		return fmt.Errorf("validating site data contract usage: %w", err)
 	}
 	return nil
+}
+
+// IsPageInternal reports whether siteData marks pageName as
+// pages.<pageName>.internal: true -- a compiler-managed page that exists
+// only so its template renders for validation purposes (asset-usage
+// checks, CSS-usage checks) and is never emitted as standalone output.
+// Shared by buildcmd (to exclude it from output/sitemap) and
+// validatecsscmd (to exclude it from the per-page CSS usage check, since
+// an internal stub's minimal content would otherwise look like every rule
+// it's forced to link is "unused").
+func IsPageInternal(siteData map[string]any, pageName string) bool {
+	pagesData, _ := siteData["pages"].(map[string]any)
+	pageData, _ := pagesData[pageName].(map[string]any)
+	internal, _ := pageData["internal"].(bool)
+	return internal
 }
 
 func isHTTPURL(v string) bool {
