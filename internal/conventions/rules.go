@@ -104,6 +104,10 @@ var registry = map[string]Rule{
 	ruleNameHeadingOrder:             ruleHeadingOrder,
 	ruleNameIndexable:                ruleIndexable,
 	ruleNameSocialPreviewComplete:    ruleSocialPreviewComplete,
+
+	// "ships the consumer of a security control but not the control"
+	// (rules_recaptcha.go).
+	ruleNameRecaptchaKeyWhenConsumed: ruleRecaptchaKeyWhenConsumed,
 }
 
 // RuleNames returns every known rule name, sorted.
