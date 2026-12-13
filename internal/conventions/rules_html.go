@@ -2,8 +2,11 @@ package conventions
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/ffreis-org/ffreis-seo-core/pkg/htmlscan"
 )
 
 // Structural rules over built pages: landmarks (R2), forms (R3), the LCP image
@@ -33,8 +36,8 @@ var ruleSingleMainLandmark = Rule{
 		"has a main region even when it has no chrome.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
-		var opens []htmlTag
+		tags := htmlscan.Tokenize(contents)
+		var opens []htmlscan.Tag
 		for _, t := range tags {
 			if !t.Closing && t.Name == "main" {
 				opens = append(opens, t)
@@ -74,7 +77,7 @@ var ruleChromeLandmarks = Rule{
 		"with the reason; do not weaken the rule.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
+		tags := htmlscan.Tokenize(contents)
 		present := map[string]bool{}
 		for _, t := range tags {
 			if !t.Closing {
@@ -114,7 +117,7 @@ var unnamedInputTypes = map[string]bool{
 // control is one form control found on a page, with the label context it was
 // found in.
 type control struct {
-	tag htmlTag
+	tag htmlscan.Tag
 	// insideLabel is true when the control is nested in a <label>, which names
 	// it just as well as a for=/id pair. Finding this requires tracking nesting,
 	// which is the reason this package tokenizes rather than greps.
@@ -125,7 +128,7 @@ type control struct {
 
 // collectControls walks the tag stream once and returns every labelable
 // control.
-func collectControls(tags []htmlTag) []control {
+func collectControls(tags []htmlscan.Tag) []control {
 	var out []control
 	labelDepth := 0
 	for _, t := range tags {
@@ -187,7 +190,7 @@ func hasProgrammaticName(c control, labelFor, ids map[string]bool) (string, bool
 		return "aria-label", true
 	}
 	if v := c.tag.AttrValue("aria-labelledby"); v != "" {
-		for _, ref := range tokenRefs(v) {
+		for _, ref := range htmlscan.TokenRefs(v) {
 			if ids[ref] {
 				return "aria-labelledby", true
 			}
@@ -210,9 +213,9 @@ var ruleLabeledFormControls = Rule{
 		"is reported too: it looks correct in review and names nothing at runtime.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
-		ids := elementIDs(tags)
-		labelFor := labelTargets(tags)
+		tags := htmlscan.Tokenize(contents)
+		ids := htmlscan.ElementIDs(tags)
+		labelFor := htmlscan.LabelTargets(tags)
 
 		var findings []Finding
 		for _, c := range collectControls(tags) {
@@ -326,7 +329,7 @@ var ruleFormAutocomplete = Rule{
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
 		var findings []Finding
-		for _, c := range collectControls(tokenizeHTML(contents)) {
+		for _, c := range collectControls(htmlscan.Tokenize(contents)) {
 			if c.tag.HasAttr("autocomplete") || isHiddenFromAssistiveTech(c) {
 				continue
 			}
@@ -376,8 +379,8 @@ var ruleFormErrorWiring = Rule{
 		"accessibility. Checking that the client sets it belongs to the rendered tier.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
-		ids := elementIDs(tags)
+		tags := htmlscan.Tokenize(contents)
+		ids := htmlscan.ElementIDs(tags)
 
 		var findings []Finding
 		for _, c := range collectControls(tags) {
@@ -386,7 +389,7 @@ var ruleFormErrorWiring = Rule{
 			}
 			describedBy := c.tag.AttrValue("aria-describedby")
 			if describedBy != "" {
-				for _, ref := range tokenRefs(describedBy) {
+				for _, ref := range htmlscan.TokenRefs(describedBy) {
 					if !ids[ref] {
 						findings = append(findings, Finding{
 							Rule: ruleNameFormErrorWiring, File: rel, Line: c.tag.Line,
@@ -431,7 +434,7 @@ var ruleLCPImageNotLazy = Rule{
 		"candidate; a page where it is genuinely wrong declares an exception.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		for _, t := range tokenizeHTML(contents) {
+		for _, t := range htmlscan.Tokenize(contents) {
 			if t.Closing || t.Name != "img" {
 				continue
 			}
@@ -450,25 +453,47 @@ var ruleLCPImageNotLazy = Rule{
 	},
 }
 
-// --------------------------------------------------------- R6/R8 first CSS
+// ------------------------------------------------------- R6/R8 the page's CSS
 
-// firstPageCSS returns the first stylesheet a page loads: the content of its
-// first <style> block, or the first local <link rel="stylesheet">, whichever
-// comes first in document order. The second return value names the source for
-// the finding; the third is false when the page loads no local CSS at all.
+// pageLocalCSS returns EVERY local stylesheet the page loads, concatenated in
+// document order: each inline <style> block's content and each local
+// <link rel="stylesheet"> read from the tree. The second return value names the
+// first source, for a finding that needs somewhere to point; the third is false
+// when the page loads no local CSS at all.
+//
+// All of it, not just the first source — and that correction matters more than
+// it sounds. The compiler's own position-based transform splits head CSS into a
+// small critical <style> block plus the rest, which is the fleet default. On
+// ffreis-website the first block is 297 bytes: it carries
+// `*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}` and the body
+// font, while the media and form-control resets live one block later. Reading
+// only the first source reported three missing reset pieces that were all
+// present, on essentially every compiler-built site — a gate that cries wolf
+// fleet-wide, which is how a gate gets deleted instead of fixed.
+//
+// "Is the reset here at all" is the question these rules actually answer, and
+// it is the one the rule doc claims ("Presence only"). Whether a declaration
+// wins the cascade on a given element needs computed styles, i.e. the rendered
+// tier — see cssscan.go.
 //
 // External stylesheets (a Google Fonts href) are skipped rather than failed:
 // they are not where a reset lives, and we cannot read them.
-func firstPageCSS(contents string, tree Tree) (css string, source string, ok bool) {
-	tags := tokenizeHTML(contents)
+func pageLocalCSS(contents string, tree Tree) (css string, firstSource string, ok bool) {
+	tags := htmlscan.Tokenize(contents)
+	var parts []string
 	for i, t := range tags {
 		if t.Closing {
 			continue
 		}
 		switch t.Name {
 		case "style":
-			if body, found := rawTextBetween(contents, tags, i); found && strings.TrimSpace(body) != "" {
-				return body, "the page's first inline <style> block", true
+			body, found := rawTextBetween(contents, tags, i)
+			if !found || strings.TrimSpace(body) == "" {
+				continue
+			}
+			parts = append(parts, body)
+			if firstSource == "" {
+				firstSource = "the page's inline <style> blocks"
 			}
 		case "link":
 			if !strings.Contains(strings.ToLower(t.AttrValue("rel")), "stylesheet") {
@@ -478,38 +503,67 @@ func firstPageCSS(contents string, tree Tree) (css string, source string, ok boo
 			if href == "" || isExternalHref(href) {
 				continue
 			}
-			if body, found := tree.ReadFile(href); found {
-				return body, href, true
+			body, found := tree.ReadFile(href)
+			if !found {
+				continue
+			}
+			parts = append(parts, body)
+			if firstSource == "" {
+				firstSource = href
 			}
 		}
 	}
-	return "", "", false
+	if len(parts) == 0 {
+		return "", "", false
+	}
+	return strings.Join(parts, "\n"), firstSource, true
 }
 
 // rawTextBetween returns the text between tags[i] (a start tag) and its end
 // tag. It is used for <style>, whose content the tokenizer skips over.
-func rawTextBetween(contents string, tags []htmlTag, i int) (string, bool) {
-	start := tags[i].Offset
-	gt := strings.IndexByte(contents[start:], '>')
-	if gt < 0 {
-		return "", false
-	}
-	from := start + gt + 1
-	for _, t := range tags[i+1:] {
-		if t.Closing && t.Name == tags[i].Name {
-			if t.Offset < from {
-				return "", false
-			}
-			return contents[from:t.Offset], true
-		}
-	}
-	return "", false
+func rawTextBetween(contents string, tags []htmlscan.Tag, i int) (string, bool) {
+	return htmlscan.RawTextBetween(contents, tags, i)
 }
 
 func isExternalHref(href string) bool {
 	h := strings.ToLower(href)
 	return strings.HasPrefix(h, "http://") || strings.HasPrefix(h, "https://") ||
 		strings.HasPrefix(h, "//") || strings.HasPrefix(h, "data:")
+}
+
+// selectorIsUniversal reports whether a selector list is a universal reset
+// (`*`, `*,*::before,*::after`, `:where(*)`). Such a rule reaches body and
+// every form control, so it satisfies the resets that name them.
+func selectorIsUniversal(selector string) bool {
+	for _, part := range strings.Split(selector, ",") {
+		part = strings.TrimSpace(part)
+		part = strings.TrimSuffix(part, "::before")
+		part = strings.TrimSuffix(part, "::after")
+		part = strings.TrimSuffix(part, ":before")
+		part = strings.TrimSuffix(part, ":after")
+		part = strings.TrimPrefix(part, ":where(")
+		part = strings.TrimSuffix(part, ")")
+		if strings.TrimSpace(part) == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+// mediaRuleDeclares reports whether ANY rule selecting a replaced element
+// carries the given normalised declaration. Each media default is looked for
+// independently, because a site may legitimately set max-width in one rule and
+// display in another.
+func mediaRuleDeclares(rules []cssRule, decl string) bool {
+	for _, r := range rules {
+		if !selectorMentions(r.Selector, "img", "picture", "video", "canvas", "svg") {
+			continue
+		}
+		if r.declaresAny(decl) {
+			return true
+		}
+	}
+	return false
 }
 
 const ruleNameCSSResetPresent = "css-reset-present"
@@ -535,41 +589,50 @@ var resetRequirements = []struct {
 			"to every declared width and no layout arithmetic in the sheet is reliable",
 	},
 	{
-		what: "a body margin reset",
+		// A universal reset counts, and is in fact stronger than a body-only one.
+		// `*,*::before,*::after{margin:0}` is the modern idiom and is what
+		// ffreis-website, petlook-website and flemming-website all use; an
+		// earlier version of this check demanded a `body` selector specifically
+		// and reported every one of them as missing a reset they had.
+		what: "a margin reset reaching body",
 		check: func(rules []cssRule) bool {
 			for _, r := range rules {
-				if selectorMentions(r.Selector, "body", "html") &&
-					r.declaresAny("margin:0", "margin-block:0", "margin:0;") {
-					return true
-				}
-			}
-			return false
-		},
-		fix: "body { margin: 0 } — the user-agent's 8px body margin is the one px value " +
-			"no amount of rem sizing removes",
-	},
-	{
-		what: "responsive media defaults",
-		check: func(rules []cssRule) bool {
-			for _, r := range rules {
-				if !selectorMentions(r.Selector, "img", "picture", "video", "canvas", "svg") {
+				if !selectorMentions(r.Selector, "body", "html") && !selectorIsUniversal(r.Selector) {
 					continue
 				}
-				if r.declaresAny("max-width:100%") && r.declaresAny("display:block") {
+				if r.declaresAny("margin:0", "margin-block:0") {
 					return true
 				}
 			}
 			return false
 		},
+		fix: "body { margin: 0 }, or a universal `*{margin:0}` reset — the user-agent's 8px " +
+			"body margin is the one px value no amount of rem sizing removes",
+	},
+	{
+		// Each declaration is looked for independently. Requiring both in the
+		// SAME rule reported ffreis-forma's `img,svg,video,canvas{max-width:100%}`
+		// as having no media reset at all, when what it actually lacked was
+		// display:block — a true finding described wrongly, which sends whoever
+		// reads it looking for the wrong thing.
+		what: "responsive media defaults",
+		check: func(rules []cssRule) bool {
+			return mediaRuleDeclares(rules, "max-width:100%") &&
+				mediaRuleDeclares(rules, "display:block")
+		},
 		fix: "img, picture, video { display: block; max-width: 100% } — an image wider than " +
-			"its container is the most common source of horizontal scroll on a phone",
+			"its container is the most common source of horizontal scroll on a phone, and " +
+			"display:block removes the inline descender gap under it",
 	},
 	{
 		what: "form controls inheriting typography",
 		check: func(rules []cssRule) bool {
 			for _, r := range rules {
-				if selectorMentions(r.Selector, "input", "button", "select", "textarea") &&
-					r.declaresAny("font:inherit", "font-family:inherit") {
+				if !selectorMentions(r.Selector, "input", "button", "select", "textarea") &&
+					!selectorIsUniversal(r.Selector) {
+					continue
+				}
+				if r.declaresAny("font:inherit", "font-family:inherit") {
 					return true
 				}
 			}
@@ -590,7 +653,7 @@ var ruleCSSResetPresent = Rule{
 		"on src/, since that is the only place the real load order is visible.",
 	Selects: selectsHTML,
 	ScanTree: func(rel, contents string, tree Tree) []Finding {
-		css, source, ok := firstPageCSS(contents, tree)
+		css, source, ok := pageLocalCSS(contents, tree)
 		if !ok {
 			return []Finding{{
 				Rule: ruleNameCSSResetPresent, File: rel,
@@ -625,7 +688,7 @@ var ruleFontFamilyDeclared = Rule{
 		"rendered tier, not this one.",
 	Selects: selectsHTML,
 	ScanTree: func(rel, contents string, tree Tree) []Finding {
-		css, source, ok := firstPageCSS(contents, tree)
+		css, source, ok := pageLocalCSS(contents, tree)
 		if !ok {
 			return nil // css-reset-present already reports a page with no local CSS
 		}
@@ -658,7 +721,7 @@ var ruleSEOMetaPresent = Rule{
 		"wrong URL or shows a snippet it invented.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
+		tags := htmlscan.Tokenize(contents)
 		var findings []Finding
 
 		if !hasNonEmptyTitle(contents, tags) {
@@ -699,7 +762,7 @@ var ruleSocialPreviewImage = Rule{
 		"owner can supply.",
 	Selects: selectsHTML,
 	Scan: func(rel, contents string) []Finding {
-		tags := tokenizeHTML(contents)
+		tags := htmlscan.Tokenize(contents)
 		if metaContent(tags, "property", "og:image") != "" || metaContent(tags, "name", "og:image") != "" {
 			return nil
 		}
@@ -711,40 +774,261 @@ var ruleSocialPreviewImage = Rule{
 	},
 }
 
-func hasNonEmptyTitle(contents string, tags []htmlTag) bool {
-	for i, t := range tags {
-		if t.Closing || t.Name != "title" {
+func hasNonEmptyTitle(contents string, tags []htmlscan.Tag) bool {
+	return htmlscan.TitleText(contents, tags) != ""
+}
+
+// metaContent returns the content of the first <meta> whose keyAttr equals
+// want. Attribute order is the author's choice, so both are read by name.
+func metaContent(tags []htmlscan.Tag, keyAttr, want string) string {
+	return htmlscan.MetaContent(tags, keyAttr, want)
+}
+
+func linkHref(tags []htmlscan.Tag, rel string) string {
+	return htmlscan.LinkHref(tags, rel)
+}
+
+// ───────────────────────────────── the hidden attribute actually hiding ──
+
+const ruleNameHiddenIsEffective = "hidden-attribute-is-effective"
+
+var ruleHiddenIsEffective = Rule{
+	Name:   ruleNameHiddenIsEffective,
+	Domain: DomainOutput,
+	Doc: "If a page hides anything with the `hidden` attribute, its CSS must make that " +
+		"attribute authoritative: an author-origin `[hidden] { display: none !important }`. " +
+		"The browser's own `[hidden]{display:none}` lives in the USER-AGENT origin, so ANY " +
+		"author rule setting display beats it — `.button{display:inline-flex}` is enough. " +
+		"The element then stays visible while the markup, the DOM and every review of it say " +
+		"it is hidden, which is the whole difficulty: nothing about the HTML looks wrong.",
+	Selects: selectsHTML,
+	ScanTree: func(rel, contents string, tree Tree) []Finding {
+		tags := htmlscan.Tokenize(contents)
+
+		// Only elements that ALSO carry a class can be outranked: a bare
+		// <p hidden> has no author rule targeting it, so the UA default holds.
+		var atRisk []htmlscan.Tag
+		for _, t := range tags {
+			if t.Closing || !t.HasAttr("hidden") {
+				continue
+			}
+			if t.AttrValue("class") != "" {
+				atRisk = append(atRisk, t)
+			}
+		}
+		if len(atRisk) == 0 {
+			return nil
+		}
+
+		css, source, ok := pageLocalCSS(contents, tree)
+		if !ok {
+			return nil // css-reset-present reports a page with no local CSS
+		}
+		if hiddenIsAuthoritative(parseCSSRules(css)) {
+			return nil
+		}
+
+		// Name the first few offenders: the fix is one CSS rule, but knowing
+		// what is currently leaking onto the page is what makes it urgent.
+		leaking := make([]string, 0, 3)
+		for _, t := range atRisk {
+			if len(leaking) == 3 {
+				break
+			}
+			leaking = append(leaking, fmt.Sprintf("<%s class=%q>", t.Name, t.AttrValue("class")))
+		}
+		more := ""
+		if len(atRisk) > len(leaking) {
+			more = fmt.Sprintf(" (and %d more)", len(atRisk)-len(leaking))
+		}
+		return []Finding{{
+			Rule: ruleNameHiddenIsEffective, File: rel, Line: atRisk[0].Line,
+			Detail: fmt.Sprintf("%d element(s) rely on the `hidden` attribute, but %s declares no "+
+				"author-origin `[hidden] { display: none !important }` — so any class rule that "+
+				"sets display leaves them VISIBLE. Affected here: %s%s. Add the rule to the "+
+				"reset; it is one line and fixes every page at once",
+				len(atRisk), source, strings.Join(leaking, ", "), more),
+		}}
+	},
+}
+
+// hiddenIsAuthoritative reports whether the stylesheet re-asserts `hidden` in
+// the author origin strongly enough that a later class rule cannot defeat it.
+//
+// `!important` is required rather than merely preferred. A plain
+// `[hidden]{display:none}` has specificity (0,1,0) — identical to `.button` —
+// so whether it wins depends on source order, and with per-page stylesheets
+// appended after the shared reset that order is not something a site controls.
+func hiddenIsAuthoritative(rules []cssRule) bool {
+	for _, r := range rules {
+		if !selectorHasBareHidden(r.Selector) {
 			continue
 		}
-		if body, ok := rawTextBetween(contents, tags, i); ok && strings.TrimSpace(body) != "" {
+		if strings.Contains(r.Decls, "display:none!important") {
 			return true
 		}
 	}
 	return false
 }
 
-// metaContent returns the content of the first <meta> whose keyAttr equals
-// want. Attribute order is the author's choice, so both are read by name.
-func metaContent(tags []htmlTag, keyAttr, want string) string {
-	for _, t := range tags {
-		if t.Closing || t.Name != "meta" {
-			continue
-		}
-		if strings.EqualFold(t.AttrValue(keyAttr), want) {
-			return t.AttrValue("content")
+// selectorHasBareHidden reports whether a selector list contains an
+// unqualified `[hidden]`. `.dev-panel[hidden]` does NOT count: it protects one
+// component, not the attribute.
+func selectorHasBareHidden(selector string) bool {
+	for _, part := range strings.Split(selector, ",") {
+		if strings.TrimSpace(part) == "[hidden]" {
+			return true
 		}
 	}
-	return ""
+	return false
 }
 
-func linkHref(tags []htmlTag, rel string) string {
-	for _, t := range tags {
-		if t.Closing || t.Name != "link" {
-			continue
+// ────────────────────────────────────────── links that point at this page ──
+
+const ruleNameNoSelfReferentialLinks = "no-self-referential-links"
+
+var ruleNoSelfReferentialLinks = Rule{
+	Name:   ruleNameNoSelfReferentialLinks,
+	Domain: DomainOutput,
+	Doc: "A link to the page it is already on is marked `aria-current=\"page\"`. Without it " +
+		"the control is a dead end: it looks actionable, does nothing, and a screen reader " +
+		"announces no difference between it and the links that do go somewhere — so " +
+		"\"where am I\" has no answer. Marking it is also what lets CSS style the current " +
+		"item without a per-page class. Pages are compared after resolving directory " +
+		"indexes, so `/about/` and `/about/index.html` count as the same page.",
+	Selects: selectsHTML,
+	Scan: func(rel, contents string) []Finding {
+		self := canonicalPagePath(rel)
+		dir := path.Dir(rel)
+
+		var findings []Finding
+		seen := map[string]bool{}
+		for _, t := range htmlscan.Tokenize(contents) {
+			if t.Closing || t.Name != "a" {
+				continue
+			}
+			if t.AttrValue("aria-current") != "" {
+				continue // correctly marked
+			}
+			href := t.AttrValue("href")
+			target, rootAbsolute, ok := resolveSameTreeHref(href, dir)
+			if !ok || !samePage(self, canonicalPagePath(target), rootAbsolute) {
+				continue
+			}
+			if seen[href] {
+				continue
+			}
+			seen[href] = true
+			findings = append(findings, Finding{
+				Rule: ruleNameNoSelfReferentialLinks, File: rel, Line: t.Line,
+				Detail: fmt.Sprintf("<a href=%q> points at this page — add aria-current=\"page\", "+
+					"or render it as text instead of a link", href),
+			})
 		}
-		if strings.EqualFold(t.AttrValue("rel"), rel) {
-			return t.AttrValue("href")
-		}
+		return findings
+	},
+}
+
+// canonicalPagePath collapses a page path to one identity, so that
+// "x/index.html", "x/" and "x" all compare equal.
+func canonicalPagePath(p string) string {
+	p = strings.TrimSuffix(p, "/")
+	p = strings.TrimSuffix(p, "/index.html")
+	return strings.TrimSuffix(p, ".html")
+}
+
+// resolveSameTreeHref resolves a document-relative or root-absolute href to a
+// path comparable with the scanned file's, and reports which of the two it was.
+// It returns false for anything that leaves the page: another origin, a
+// fragment, a non-http scheme, or a query (a link to this page carrying a query
+// is a different view of it, not a dead end).
+func resolveSameTreeHref(href, dir string) (target string, rootAbsolute, ok bool) {
+	if href == "" || strings.HasPrefix(href, "#") || isExternalHref(href) {
+		return "", false, false
 	}
-	return ""
+	if strings.ContainsAny(href, "?#") {
+		return "", false, false
+	}
+	if strings.Contains(href, ":") {
+		return "", false, false // mailto:, tel:, and friends
+	}
+	if strings.HasPrefix(href, "/") {
+		return strings.TrimPrefix(href, "/"), true, true
+	}
+	return path.Clean(path.Join(dir, href)), false, true
+}
+
+// samePage compares a resolved href against the scanned page.
+//
+// A root-absolute href is matched by SUFFIX. The scanned path carries whatever
+// scan-root prefix the run used ("dist/login.html"), and a deployment adds its
+// own base path on top ("/en/login.html"), while the href in the page is
+// written against neither. Comparing the tail is the only comparison that is
+// true in all three framings; an exact match would simply never fire, which is
+// a rule that silently checks nothing.
+func samePage(self, target string, rootAbsolute bool) bool {
+	if !rootAbsolute {
+		return self == target
+	}
+	return self == target || strings.HasSuffix(self, "/"+target)
+}
+
+// ──────────────────────────────── one document, one authentication state ──
+
+const ruleNameNoMixedAuthStates = "no-mixed-auth-states"
+
+// authStateAttrs are the attributes this fleet uses to mark a region as
+// belonging to one authentication state. Declared here rather than guessed:
+// a rule that inferred "this looks like a signed-in area" from class names
+// would be wrong often enough to be switched off.
+var authStateAttrs = []string{"data-auth-state", "data-account-state"}
+
+// exclusiveAuthStates are the two values that cannot both be true. Other
+// values on the same attributes (`created`, `verified`, `empty`, `items`) are
+// sub-states WITHIN one session and are deliberately not paired.
+var exclusiveAuthStates = [2]string{"signed-in", "signed-out"}
+
+var ruleNoMixedAuthStates = Rule{
+	Name:   ruleNameNoMixedAuthStates,
+	Domain: DomainOutput,
+	Doc: "A built document carries regions for ONE authentication state, not both. Shipping " +
+		"the signed-in markup inside the page an anonymous visitor receives makes correctness " +
+		"depend on CSS and JS behaving — and when they do not, the viewer sees a signed-in " +
+		"dashboard they have no session for.\n" +
+		"OPT-IN, because for a purely client-side prototype one document with both states is " +
+		"a legitimate and common shape. Enable it where the privileged half contains anything " +
+		"an anonymous viewer should not receive, and serve that half separately — the " +
+		"compiler's `fragment: true` page mode emits exactly that artefact.\n" +
+		"Worth being precise about what this buys: on a static host every file is equally " +
+		"fetchable, so splitting removes the markup from the anonymous RESPONSE but creates " +
+		"no authorisation boundary. It is a disclosure control, and becomes a security " +
+		"control only when the separate artefact is itself access-controlled.",
+	Selects: selectsHTML,
+	Scan: func(rel, contents string) []Finding {
+		present := map[string][]htmlscan.Tag{}
+		for _, t := range htmlscan.Tokenize(contents) {
+			if t.Closing {
+				continue
+			}
+			for _, attr := range authStateAttrs {
+				v := strings.ToLower(t.AttrValue(attr))
+				if v == exclusiveAuthStates[0] || v == exclusiveAuthStates[1] {
+					present[v] = append(present[v], t)
+				}
+			}
+		}
+		in, out := present[exclusiveAuthStates[0]], present[exclusiveAuthStates[1]]
+		if len(in) == 0 || len(out) == 0 {
+			return nil
+		}
+		return []Finding{{
+			Rule: ruleNameNoMixedAuthStates, File: rel, Line: in[0].Line,
+			Detail: fmt.Sprintf("this document carries BOTH authentication states — %d region(s) "+
+				"marked %q and %d marked %q. An anonymous visitor receives the privileged markup "+
+				"and only CSS and JS keep it off the screen. Serve the states as separate "+
+				"artefacts (see the compiler's `fragment: true` page mode); if one document is "+
+				"deliberate for this site, declare the exception with that reason",
+				len(in), exclusiveAuthStates[0], len(out), exclusiveAuthStates[1]),
+		}}
+	},
 }

@@ -1,5 +1,110 @@
 # Changelog
 
+## [2.3.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.2.1...v2.3.0) (2026-12-12)
+
+
+### Features
+
+* **buildcmd:** add -recaptcha-site-key to override the site-data value ([#185](https://github.com/ffreis-org/ffreis-website-compiler/issues/185)) ([4b6f90f](https://github.com/ffreis-org/ffreis-website-compiler/commit/4b6f90f0a1d0c2fae504871d9bbfe6b754607b43))
+
+## [2.2.1](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.2.0...v2.2.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **assets:** stop a stale hashed copy from clobbering a fixed manifest ([#183](https://github.com/ffreis-org/ffreis-website-compiler/issues/183)) ([8f0e2e8](https://github.com/ffreis-org/ffreis-website-compiler/commit/8f0e2e8189d0c200ad98c71f8d505c51349c0c79))
+
+## [2.2.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.1.3...v2.2.0) (2026-12-06)
+
+
+### Features
+
+* **sitegen:** order a site-data collection by each item's own weight ([#178](https://github.com/ffreis-org/ffreis-website-compiler/issues/178)) ([c27939f](https://github.com/ffreis-org/ffreis-website-compiler/commit/c27939f0cbff87c25791b360ed0f41bbace5adfc))
+
+## [2.1.3](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.1.2...v2.1.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* **buildcmd:** fail the build on a declared passthrough path that is missing ([#176](https://github.com/ffreis-org/ffreis-website-compiler/issues/176)) ([47ceaaf](https://github.com/ffreis-org/ffreis-website-compiler/commit/47ceaafc9800bb46230633581cc42b1f74257348))
+
+## [2.1.2](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.1.1...v2.1.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* **ci:** drop the non-compliant PAT so release-please can run again ([#174](https://github.com/ffreis-org/ffreis-website-compiler/issues/174)) ([d21b345](https://github.com/ffreis-org/ffreis-website-compiler/commit/d21b34593feac02868fb89b9c630edc64499daf0))
+* **linkcheck:** recognize -passthrough-files targets as valid links ([#173](https://github.com/ffreis-org/ffreis-website-compiler/issues/173)) ([739fb5f](https://github.com/ffreis-org/ffreis-website-compiler/commit/739fb5f9362eed86ce8527e951cbdf14d065f8fd))
+
+## [2.1.1](https://github.com/FelipeFuhr/ffreis-website-compiler/compare/v2.1.0...v2.1.1) (2026-11-25)
+
+
+### Bug Fixes
+
+* **buildcmd:** don't clean-URL-rewrite or base-href a flat fragment page ([#170](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/170)) ([b401acd](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/b401acdc5848f3fa0a5c0774ec403352be92149b))
+
+## [2.1.0](https://github.com/FelipeFuhr/ffreis-website-compiler/compare/v2.0.1...v2.1.0) (2026-11-06)
+
+
+### Features
+
+* **ci:** add incremental in-diff mutation gate on pull_request ([#164](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/164)) ([0be267d](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/0be267daed51aed83343e90cc6c87456b341f6eb))
+* **conventions:** add resolvable-asset-refs, catching assets that 404 ([#165](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/165)) ([9a7acb8](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/9a7acb8d2c220e5a6f354ea729c9838e41db065d))
+* **linkcheck:** exempt paths a non-static origin serves ([#167](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/167)) ([d6b8405](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/d6b84050311779b11da68ad996a1ec11bdbf97c1))
+* **posts:** render markdown videos as &lt;video&gt; and give images intrinsic size ([#163](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/163)) ([0415b50](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/0415b5010eba399fbcd589a5334b6716184ddd77))
+
+
+### Bug Fixes
+
+* **buildcmd:** a bare url(#id) is a fragment, not a relative path ([#166](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/166)) ([f84438f](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/f84438ffd28ededf6fb48528b5d611a9242a9f4f))
+* **conventions:** correct the sitemap remediation advice ([#159](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/159)) ([6f2638b](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/6f2638b00c622e8540cfc5863c3d2a8bba36d9bc))
+
+## [2.0.1](https://github.com/FelipeFuhr/ffreis-website-compiler/compare/v2.0.0...v2.0.1) (2026-10-21)
+
+
+### Bug Fixes
+
+* **buildcmd:** inject &lt;base href&gt; so relative assets resolve ([#160](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/160)) ([39c69ea](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/39c69ea701629c3cde3c143acc172fbdd6d1a961))
+
+## [2.0.0](https://github.com/FelipeFuhr/ffreis-website-compiler/compare/v1.2.1...v2.0.0) (2026-10-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* **buildcmd:** the -clean-urls flag no longer selects behaviour. Extension-free output is unconditional and flat <name>.html output is no longer available; -clean-urls=false is rejected with an error.
+
+### Features
+
+* **buildcmd:** extension-free URLs are the only mode ([#157](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/157)) ([4cec1fb](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/4cec1fbbddc1998572818a072234c36687da0a40))
+
+## [1.2.1](https://github.com/FelipeFuhr/ffreis-website-compiler/compare/v1.2.0...v1.2.1) (2026-10-19)
+
+
+### Bug Fixes
+
+* **sanity:** course sanity gate passed for every input with sessions ([#154](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/154)) ([afd89af](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/afd89afa3d0b17dd8e1e8e376f1945f56b9c9e6c))
+
+## [1.2.0](https://github.com/FelipeFuhr/ffreis-website-compiler/compare/v1.1.2...v1.2.0) (2026-10-18)
+
+
+### Features
+
+* **conventions:** four gates for defects found live on forma.ffreis.com ([#152](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/152)) ([1531f01](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/1531f01e92c09a207071bd505020773264fcbdf4))
+
+## [1.1.2](https://github.com/FelipeFuhr/ffreis-website-compiler/compare/v1.1.1...v1.1.2) (2026-10-18)
+
+
+### Bug Fixes
+
+* **conventions:** css-reset-present read only the first stylesheet, and cried wolf ([#149](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/149)) ([649a0f1](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/649a0f1eab2022077c837bdf17abde1788b9df78))
+
+## [1.1.1](https://github.com/FelipeFuhr/ffreis-website-compiler/compare/v1.1.0...v1.1.1) (2026-10-17)
+
+
+### Bug Fixes
+
+* **buildcmd:** don't inject a per-page stylesheet the template already links ([#147](https://github.com/FelipeFuhr/ffreis-website-compiler/issues/147)) ([bd36f03](https://github.com/FelipeFuhr/ffreis-website-compiler/commit/bd36f03c81cd9d87bef0bb12fe3eb51c1116ef69))
+
 ## [1.1.0](https://github.com/FelipeFuhr/ffreis-website-compiler/compare/v1.0.1...v1.1.0) (2026-10-17)
 
 

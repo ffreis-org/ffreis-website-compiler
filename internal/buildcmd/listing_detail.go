@@ -7,9 +7,10 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/ffreis-org/ffreis-seo-core/pkg/sitemap"
+
 	"ffreis-website-compiler/internal/listings"
 	"ffreis-website-compiler/internal/sitegen"
-	"ffreis-website-compiler/internal/sitemap"
 )
 
 // injectListingsData replaces siteData["listings"] with the computed listing
@@ -97,7 +98,7 @@ func renderAndWriteListing(
 		return nil, fmt.Errorf("rendering listing %s: %w", id, err)
 	}
 
-	htmlOut, toCopy, err := transformPage(rendered.String(), opts, assetsDir, "listing", mirrorer)
+	htmlOut, toCopy, err := transformPage(rendered.String(), opts, assetsDir, "listing", nil, mirrorer)
 	if err != nil {
 		return nil, fmt.Errorf("transforming listing %s: %w", id, err)
 	}

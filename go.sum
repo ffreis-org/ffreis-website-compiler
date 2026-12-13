@@ -1,3 +1,5 @@
+github.com/ffreis-org/ffreis-seo-core v0.1.0 h1:8wPkHSC38494eyoR6QdezvcjhpT51JSHza8aBRH6NcA=
+github.com/ffreis-org/ffreis-seo-core v0.1.0/go.mod h1:sW6UcJbCiFoUYI+fyTYXqBUfE+7I0t84rQluW1PpXWM=
 github.com/yuin/goldmark v1.8.2 h1:kEGpgqJXdgbkhcOgBxkC0X0PmoPG1ZyoZ117rDVp4zE=
 github.com/yuin/goldmark v1.8.2/go.mod h1:ip/1k0VRfGynBgxOz0yCqHrbZXhcjxyuS66Brc7iBKg=
 github.com/yuin/goldmark-meta v1.1.0 h1:pWw+JLHGZe8Rk0EGsMVssiNb/AaPMHfSRszZeUeiOUc=

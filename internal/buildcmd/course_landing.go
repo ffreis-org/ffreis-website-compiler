@@ -7,9 +7,10 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/ffreis-org/ffreis-seo-core/pkg/sitemap"
+
 	"ffreis-website-compiler/internal/courses"
 	"ffreis-website-compiler/internal/sitegen"
-	"ffreis-website-compiler/internal/sitemap"
 )
 
 // maybeWriteCourseLandingPages renders one landing page per course at
@@ -86,7 +87,7 @@ func renderAndWriteCourse(
 		return nil, fmt.Errorf("rendering course %s: %w", c.Slug, err)
 	}
 
-	htmlOut, toCopy, err := transformPage(rendered.String(), opts, assetsDir, "course", mirrorer)
+	htmlOut, toCopy, err := transformPage(rendered.String(), opts, assetsDir, "course", nil, mirrorer)
 	if err != nil {
 		return nil, fmt.Errorf("transforming course %s: %w", c.Slug, err)
 	}

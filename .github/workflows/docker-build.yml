@@ -25,6 +25,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # KNOWN GAP (container goprivate): the BuildKit secret-mount support this
+  # job needs DOES now exist upstream (ffreis-workflows-container #75,
+  # f242b16, on that repo's main), and wiring it here was attempted on this
+  # branch. It is left unwired because calling that pin fails before any job
+  # is created -- GitHub reports only "this run likely failed because of a
+  # workflow file issue", with zero jobs and no retrievable annotation.
+  #
+  # Ruled out by measurement, not assumption:
+  #   * caller/callee permissions -- the pin added a job-level block
+  #     requesting `actions: read` that the previous pin had no equivalent
+  #     for; granting it moved the conclusion from startup_failure to
+  #     failure, so it was ONE real cause but not the last one;
+  #   * the callee is valid (actionlint clean) and its `uses:` refs are
+  #     SHA-pinned identically to the working older pin;
+  #   * both ffreis-workflows-{container,general} are genuinely
+  #     FelipeFuhr-owned and public, and the ref resolves without a redirect;
+  #   * org and repo Actions policy allow all actions and reusable workflows;
+  #   * naming both declared secrets (GIT_AUTH_TOKEN + REGISTRY_TOKEN)
+  #     instead of only GIT_AUTH_TOKEN did not help, so the explicit-vs-
+  #     `inherit` difference is not sufficient on its own.
+  #
+  # f242b16 has no other consumer anywhere in the fleet, so the pin itself
+  # is unexercised. Container builds are independently red fleet-wide
+  # (ffreis-latex-compiler's have failed since 2026-08-01), so this is a
+  # pre-existing gap rather than a regression -- reverted to main's working
+  # pin here so the goprivate fix for e2e/examples/codeql can land, and
+  # worth its own isolated investigation against the upstream repo.
   docker:
     permissions:
       contents: read

@@ -168,6 +168,9 @@ var commands = []string{
 //     that page only, including symlink-aliased files shared between pages
 //   - per-page-css-pruning: -prune-unused-css-per-page, -css-safelist
 //   - projects-pagination: -projects-file
+//   - recaptcha-site-key-override: -recaptcha-site-key (replaces the
+//     recaptcha_site_key site-data scalar per environment, injected after
+//     contract validation)
 //   - robots-safety-guard: -allow-blanket-robots-disallow /
 //     checkRobotsTxtSafety's blanket-Disallow guard
 //   - sanity-checks: -sanity, the validate-sanity command
@@ -198,6 +201,11 @@ var capabilities = []string{
 	"external-css-import-hoisting",
 	"fragment-pages",
 	"internal-pages",
+	// A committed sitemap.xml whose <loc> entries ignore the build's base path
+	// now FAILS the build. Against a ref without this check the same site builds
+	// green and ships a sitemap pointing at URLs the deployment does not serve —
+	// wrong output, no error, which is this list's inclusion criterion.
+	"sitemap-base-path-check",
 	// Before this, the default lazy-loading transform lazied EVERY unmarked
 	// <img>, the page's first one included. A site built against a ref without
 	// it gets a green build whose Largest Contentful Paint waits on a request
@@ -209,6 +217,7 @@ var capabilities = []string{
 	"per-page-css",
 	"per-page-css-pruning",
 	"projects-pagination",
+	"recaptcha-site-key-override",
 	"robots-safety-guard",
 	"sanity-checks",
 	"script-defer",

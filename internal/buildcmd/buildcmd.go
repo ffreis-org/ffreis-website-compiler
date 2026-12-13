@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ffreis-org/ffreis-seo-core/pkg/sitemap"
+
 	"ffreis-website-compiler/internal/assetusage"
 	"ffreis-website-compiler/internal/courses"
 	"ffreis-website-compiler/internal/linkcheck"
@@ -19,7 +21,6 @@ import (
 	"ffreis-website-compiler/internal/posts"
 	"ffreis-website-compiler/internal/projects"
 	"ffreis-website-compiler/internal/sitegen"
-	"ffreis-website-compiler/internal/sitemap"
 )
 
 const (
@@ -180,7 +181,17 @@ func Run(args []string, logger *slog.Logger) error {
 	// Merge explicitly declared siblings (from -sibling-base-paths flag) with
 	// any auto-detected ones from ui.nav.lang_links in the site data.
 	siblingBasePaths := append(opts.siblingBasePaths, resolveSiblingBasePaths(siteDataResult.Data)...)
-	if err := linkcheck.ValidateAndReport(opts.outDir, opts.basePath, siblingBasePaths); err != nil {
+	// runtimePrefixes names paths the deployment serves from a non-static
+	// origin (an API behind the same distribution), for which no file is ever
+	// compiled. Declared in site data so the site that owns the links owns the
+	// exemption, and mergeable from the flag for a caller that knows better.
+	runtimePrefixes := append(opts.runtimePrefixes, resolveRuntimePrefixes(siteDataResult.Data)...)
+	// opts.passthroughFiles is the same list -passthrough-files copied
+	// verbatim into opts.outDir, so a template that links to one with a real
+	// <a href> (a downloadable PDF, say) does not fail here despite the file
+	// genuinely existing — see internal/linkcheck's doc comment for why
+	// collectReachable alone can't already know this.
+	if err := linkcheck.ValidateAndReport(opts.outDir, opts.basePath, siblingBasePaths, runtimePrefixes, opts.passthroughFiles); err != nil {
 		return fmt.Errorf("link validation: %w", err)
 	}
 	logger.Info("internal link check passed", "out_dir", opts.outDir)
@@ -250,6 +261,11 @@ func loadOptionalContent(opts buildOptions, siteData map[string]any) (*optionalC
 	// Templates + filterInternalPages + the sitemap read these via sectionEnabled.
 	injectSectionFlags(siteData, opts.disabledSections)
 
+	// Same post-validation window, same reason: -recaptcha-site-key replaces the
+	// merged recaptcha_site_key scalar, which the strict layer merge would reject
+	// if it were expressed as an extra site-data layer instead.
+	injectRecaptchaSiteKey(siteData, opts.recaptchaSiteKey)
+
 	// A disabled section (sections.<name>: false) loads no content, so no
 	// listing/detail pages, RSS, or home carousel are produced for it. Combined
 	// with filterInternalPages dropping its base page, the section is fully absent.
@@ -258,8 +274,8 @@ func loadOptionalContent(opts buildOptions, siteData map[string]any) (*optionalC
 		if err != nil {
 			return nil, fmt.Errorf("loading blog posts: %w", err)
 		}
-		if err := posts.CopyPostImages(loaded, opts.outDir); err != nil {
-			return nil, fmt.Errorf("copying post images: %w", err)
+		if err := posts.CopyPostMedia(loaded, opts.outDir); err != nil {
+			return nil, fmt.Errorf("copying post media: %w", err)
 		}
 		content.posts = loaded
 		injectPostsBlogList(siteData, loaded, opts.itemsPerPage)
@@ -438,9 +454,24 @@ func maybeWriteCourseListings(logger *slog.Logger, opts buildOptions, pages []si
 func writePages(logger *slog.Logger, opts buildOptions, pages []sitegen.PageTemplate, assetsDir string, siteData map[string]any, renderedPages map[string]string, mirrorer *externalAssetMirrorer) error {
 	allToCopy := make(map[string]string) // hashedRelPath → originalRelPath
 
+	// Slugs of every page resolvePageTarget keeps at its flat `<slug>.html`
+	// rather than promoting to `<slug>/index.html` -- a `fragment: true`
+	// page, by that function's own condition. normaliseCleanURLHrefs needs
+	// this to know an href pointing at one of THESE slugs is not stale: the
+	// target really is still served with its .html extension, so stripping
+	// it (correct for every directory-index page) would point the link at
+	// a URL nothing serves. See cleanurlhrefs.go.
+	flatPageSlugs := make(map[string]bool, len(pages))
+	for _, p := range pages {
+		if sitegen.IsPageFragment(siteData, p.Name) {
+			flatPageSlugs[resolvePageSlug(siteData, p.Name)] = true
+		}
+	}
+
 	for _, page := range pages {
 		slug := resolvePageSlug(siteData, page.Name)
-		target, err := resolvePageTarget(opts.outDir, slug, opts.cleanURLs)
+		isFragment := sitegen.IsPageFragment(siteData, page.Name)
+		target, err := resolvePageTarget(opts.outDir, slug, isFragment)
 		if err != nil {
 			return err
 		}
@@ -448,10 +479,26 @@ func writePages(logger *slog.Logger, opts buildOptions, pages []sitegen.PageTemp
 		// applyPositionBasedTransforms is about to inline into <svg> (icons
 		// under svgInlineSizeLimit lose their <img> tag entirely).
 		validateImageAltText(logger, page.Name, renderedPages[page.Name])
-		htmlOut, pageCopy, err := transformPage(renderedPages[page.Name], opts, assetsDir, page.Name, mirrorer)
+		htmlOut, pageCopy, err := transformPage(renderedPages[page.Name], opts, assetsDir, page.Name, flatPageSlugs, mirrorer)
 		if err != nil {
 			return fmt.Errorf("transforming %s: %w", target, err)
 		}
+		// A directory-index page sits one level deeper than the flat file it
+		// replaced, so relative asset URLs would resolve into the page's own
+		// directory. <base href> restores the old resolution; injected before the
+		// validator below, which it satisfies by construction.
+		//
+		// A `fragment: true` page is skipped instead: most have no <head> at
+		// all (injectBaseHref's own guard already handles those), but an
+		// admin-console page has a REAL <head> while still being kept flat by
+		// resolvePageTarget above — injectBaseHref's guard cannot see that,
+		// so it would inject a base href for a directory this page is never
+		// served at. A flat file needs none: its relative references already
+		// resolve correctly, exactly as they did before clean URLs existed.
+		if !isFragment {
+			htmlOut = injectBaseHref(htmlOut, opts.basePath, slug)
+		}
+
 		if err := validatePageBaseHref(htmlOut, opts.basePath, slug, page.Name); err != nil {
 			return err
 		}
@@ -462,8 +509,8 @@ func writePages(logger *slog.Logger, opts buildOptions, pages []sitegen.PageTemp
 		if err != nil {
 			return fmt.Errorf("injecting social image for %s: %w", target, err)
 		}
-		htmlOut = injectHreflangAlternates(htmlOut, siteData, page.Name, opts.cleanURLs)
-		htmlOut = injectLangSwitcherHrefs(htmlOut, siteData, page.Name, opts.cleanURLs)
+		htmlOut = injectHreflangAlternates(htmlOut, siteData, page.Name)
+		htmlOut = injectLangSwitcherHrefs(htmlOut, siteData, page.Name)
 		for k, v := range pageCopy {
 			allToCopy[k] = v
 		}
@@ -484,7 +531,7 @@ func writePages(logger *slog.Logger, opts buildOptions, pages []sitegen.PageTemp
 	// writeHashedAssets pass below. Gated the same way maybeCopyAssets is: no
 	// static assets at all means no manifest processing either.
 	if opts.copyAssets && !opts.inlineAssets {
-		if err := writeManifestFiles(assetsDir, opts.outDir, opts.basePath, allToCopy); err != nil {
+		if err := writeManifestFiles(assetsDir, opts.outDir, opts.basePath, allToCopy, logger); err != nil {
 			return fmt.Errorf("writing manifest files: %w", err)
 		}
 	}
@@ -510,15 +557,38 @@ func writeHashedAssets(outDir, assetsDir string, assets map[string]string) error
 	return nil
 }
 
-func resolvePageTarget(outDir, pageName string, cleanURLs bool) (string, error) {
-	if cleanURLs && pageName != "index" {
-		dir := filepath.Join(outDir, pageName)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return "", fmt.Errorf("creating directory for %s: %w", pageName, err)
-		}
-		return filepath.Join(dir, "index.html"), nil
+// resolvePageTarget returns the file a page is written to. Every page except the
+// index becomes `<name>/index.html`, so it is served extension-free.
+//
+// This used to be conditional on a -clean-urls flag defaulting to OFF, which made
+// flat `<name>.html` output the compiler's default while the deployer passed the
+// flag for every site — so a local `make build` and the deployed artefact had
+// different URL shapes, and one site carried a permanent `clean_urls: false`
+// opt-out. There is now no alternative to remove the divergence from: see
+// cleanurlhrefs.go for the transform that made the flat form unnecessary, and the
+// `no-html-extension-urls` convention rule that keeps it from coming back.
+//
+// The index page stays at `<dir>/index.html` because that IS its extension-free
+// form — the directory is the URL.
+//
+// A FRAGMENT page also stays flat, and that exception is load-bearing rather
+// than cosmetic. A fragment (`pages.<name>.fragment: true`) is not a navigable
+// page: it is an HTML snippet fetched by the site's own JS at a literal URL —
+// ffreis-forma's account pages carry
+// `data-signed-in-fragment="fragment-account-billing.html"` and `fetch()` that
+// string. Moving it to `fragment-account-billing/index.html` 404s the fetch,
+// silently, with no link for linkcheck to catch because the URL lives in a JS
+// attribute. Nothing about a fragment benefits from an extension-free URL: it is
+// never in the address bar, never in a sitemap, and never crawled.
+func resolvePageTarget(outDir, pageName string, isFragment bool) (string, error) {
+	if pageName == "index" || isFragment {
+		return filepath.Join(outDir, pageName+".html"), nil
 	}
-	return filepath.Join(outDir, pageName+".html"), nil
+	dir := filepath.Join(outDir, pageName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("creating directory for %s: %w", pageName, err)
+	}
+	return filepath.Join(dir, "index.html"), nil
 }
 
 // validatePageBaseHref checks that the <base href> in the rendered HTML matches
@@ -625,7 +695,7 @@ func maybeGenerateSitemap(logger *slog.Logger, opts buildOptions, templatesDir s
 	if baseURL == "" {
 		return nil
 	}
-	if err := generateSitemapFromPages(baseURL, templatesDir, pages, opts.outDir, opts.cleanURLs, extraURLs); err != nil {
+	if err := generateSitemapFromPages(baseURL, templatesDir, pages, opts.outDir, extraURLs); err != nil {
 		return err
 	}
 	logger.Info("generated sitemap from pages", "base_url", baseURL, "target", filepath.Join(opts.outDir, sitemapXML))
@@ -718,6 +788,24 @@ func injectSectionFlags(siteData map[string]any, disabled []string) {
 	siteData["sections"] = sections
 }
 
+// injectRecaptchaSiteKey overwrites siteData["recaptcha_site_key"] with key so a
+// deployment can supply its own reCAPTCHA site key — Google's always-passing test
+// key on dev, say — instead of the one its data repo carries. An empty key is a
+// no-op, leaving the site-data value in place.
+//
+// Like injectSectionFlags this runs after contract validation, and that is what
+// makes the override possible at all: the site-data layer merge is strict (see
+// mergeIntoStrict in internal/sitegen/site_data_layers.go), so the same scalar
+// defined by two layers is a hard build error and an override cannot be another
+// layer file. Writing it post-validation also means the key needs no contract
+// entry of its own when the site data declares none.
+func injectRecaptchaSiteKey(siteData map[string]any, key string) {
+	if key == "" {
+		return
+	}
+	siteData["recaptcha_site_key"] = key
+}
+
 // pruneDisabledSectionData removes references to disabled sections from the site
 // data that templates render unconditionally: the nav/footer list, the human
 // sitemap page's link + post lists, and each disabled section's table-declared
@@ -802,7 +890,7 @@ func generateSitemapFromConfig(configPath, websiteRoot, outDir string, extraURLs
 	return nil
 }
 
-func generateSitemapFromPages(baseURL, templatesDir string, pages []sitegen.PageTemplate, outDir string, cleanURLs bool, extraURLs []sitemap.URLItem) error {
+func generateSitemapFromPages(baseURL, templatesDir string, pages []sitegen.PageTemplate, outDir string, extraURLs []sitemap.URLItem) error {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
 		return fmt.Errorf("sitemap base URL cannot be empty")
@@ -810,13 +898,12 @@ func generateSitemapFromPages(baseURL, templatesDir string, pages []sitegen.Page
 
 	urls := make([]sitemap.URLItem, 0, len(pages)+len(extraURLs))
 	for _, page := range pages {
-		var path string
+		// Extension-free, matching resolvePageTarget. A sitemap advertising the
+		// .html form would hand crawlers the URL the CDN 301s away from, which
+		// spends the site's crawl budget on redirects.
+		path := "/" + page.Name
 		if page.Name == "index" {
 			path = "/"
-		} else if cleanURLs {
-			path = "/" + page.Name
-		} else {
-			path = "/" + page.Name + ".html"
 		}
 
 		item := sitemap.URLItem{Path: path}
