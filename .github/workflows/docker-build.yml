@@ -28,14 +28,21 @@ jobs:
   docker:
     permissions:
       contents: read
-      # Required by the callee's own job-level block. A reusable workflow's
-      # job cannot request a permission the CALLER did not grant: the run is
-      # rejected at compile time with zero jobs and no annotation, which
-      # surfaces only as "this run likely failed because of a workflow file
-      # issue". This grant is what makes the f242b16 pin callable at all.
+      # Required by the callee's own job-level block (harden-runner needs
+      # it). A reusable workflow's job cannot request a permission the
+      # CALLER did not grant: the run is rejected at compile time with zero
+      # jobs and no annotation, surfacing only as "this run likely failed
+      # because of a workflow file issue".
+      #
+      # The callee had the mirror-image of this bug -- its job named
+      # `actions: read` while its own workflow-level block omitted it, which
+      # a job may narrow but never widen -- so granting it here was
+      # necessary but not sufficient until
+      # FelipeFuhr/ffreis-workflows-container#76 fixed that end. Hence the
+      # pin below is that merge commit, not f242b16.
       actions: read
       packages: write
-    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@f242b1658da7d139e40d8e6c3fd6c9c94834f013
+    uses: FelipeFuhr/ffreis-workflows-container/.github/workflows/container-build.yml@acd1d622a8b6e1bdb5ed2daa7704e6d11e32b89a
     with:
       image: "website-compiler-cli"
       containerfile: "containers/Dockerfile.cli"
