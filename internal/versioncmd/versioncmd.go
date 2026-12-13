@@ -168,6 +168,9 @@ var commands = []string{
 //     that page only, including symlink-aliased files shared between pages
 //   - per-page-css-pruning: -prune-unused-css-per-page, -css-safelist
 //   - projects-pagination: -projects-file
+//   - recaptcha-site-key-override: -recaptcha-site-key (replaces the
+//     recaptcha_site_key site-data scalar per environment, injected after
+//     contract validation)
 //   - robots-safety-guard: -allow-blanket-robots-disallow /
 //     checkRobotsTxtSafety's blanket-Disallow guard
 //   - sanity-checks: -sanity, the validate-sanity command
@@ -179,6 +182,14 @@ var commands = []string{
 //   - sitemap-default-on: automatic sitemap.xml generation via
 //     -sitemap-base-url / site data base_url fallback, with no sitemap
 //     config file required
+//   - srcset-generation: -generate-srcset (+ -srcset-widths, -srcset-quality,
+//     -srcset-sizes, -cwebp-bin) — resizes local raster images into lossy
+//     WebP candidates and injects a srcset/sizes pair. REQUIRES the cwebp
+//     CLI on PATH: this is the compiler's first build-time dependency on an
+//     external binary (no pure-Go encoder produces lossy WebP), so this
+//     capability is exactly what a consumer CI should check for before
+//     passing the flag to a compiler ref that may predate both the feature
+//     and the toolchain requirement it brings.
 //   - strict-contract: -strict-contract
 //   - tracker-sdk-injection: -tracker-enabled (+ -tracker-sdk-version,
 //     -tracker-site-id, -tracker-endpoint, -tracker-cdn-base)
@@ -208,18 +219,31 @@ var capabilities = []string{
 	// it gets a green build whose Largest Contentful Paint waits on a request
 	// the browser could have started immediately — wrong output, no error.
 	"lcp-image-priority",
+	// And the <link rel="preload" as="image"> that goes with it, at the TOP of
+	// <head>. Same criterion as its sibling above, and the same magnitude: with
+	// CSS inlined, the <img> is tens of kilobytes past </head>, so a ref without
+	// this builds green and still discovers its own LCP image last.
+	"lcp-image-preload",
 	"listings-detail-pages",
+	// The -lqip-* flags (width, quality, blur, fade, matte, and -lqip=false
+	// itself). A site passing one to a ref that predates them gets a loud
+	// "flag provided but not defined" rather than wrong output, so this entry
+	// is here to be asserted BEFORE the flag is added to a deploy, the same
+	// reason "passthrough-files" is.
+	"lqip-tuning",
 	"output-tests",
 	"passthrough-files",
 	"per-page-css",
 	"per-page-css-pruning",
 	"projects-pagination",
+	"recaptcha-site-key-override",
 	"robots-safety-guard",
 	"sanity-checks",
 	"script-defer",
 	"section-registry",
 	"sibling-base-paths",
 	"sitemap-default-on",
+	"srcset-generation",
 	"strict-contract",
 	"tracker-sdk-injection",
 }

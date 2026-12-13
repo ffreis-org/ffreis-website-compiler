@@ -9,13 +9,13 @@ Every local CSS or JS reference ends up delivered one of three ways. Which one a
 is decided **per reference**, by **where it sits in the rendered page**, not by any
 per-file configuration:
 
-| Delivery | How a reference gets here | Cacheable across pages? | Extra HTTP request? |
-| --- | --- | --- | --- |
-| **Inlined** (`<style>`/`<script>` body) | CSS in `<head>` (always); CSS in `<body>` with `-inline-body-css`; JS under `-js-inline-threshold` (or `-js-shared-inline-threshold` for multi-page scripts); anything at all under `-inline-assets` | No — duplicated into every page's HTML | No |
-| **Deferred external** | `<link rel=stylesheet>` in `<body>`, default (no `-inline-body-css`) | Yes | Yes, but non-blocking (`media="print"` trick) |
-| **Fingerprinted external** | JS at/above the inline threshold; any CSS/JS left external by the rules above | Yes, long-term (`Cache-Control: immutable`) | Yes |
+| Delivery                                | How a reference gets here                                                                                                                                                                            | Cacheable across pages?                     | Extra HTTP request?                           |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | --------------------------------------------- |
+| **Inlined** (`<style>`/`<script>` body) | CSS in `<head>` (always); CSS in `<body>` with `-inline-body-css`; JS under `-js-inline-threshold` (or `-js-shared-inline-threshold` for multi-page scripts); anything at all under `-inline-assets` | No — duplicated into every page's HTML      | No                                            |
+| **Deferred external**                   | `<link rel=stylesheet>` in `<body>`, default (no `-inline-body-css`)                                                                                                                                 | Yes                                         | Yes, but non-blocking (`media="print"` trick) |
+| **Fingerprinted external**              | JS at/above the inline threshold; any CSS/JS left external by the rules above                                                                                                                        | Yes, long-term (`Cache-Control: immutable`) | Yes                                           |
 
-Two independent flags change the *boundary*, not the mechanism: `-inline-assets` moves
+Two independent flags change the _boundary_, not the mechanism: `-inline-assets` moves
 **everything** (CSS, JS, images, icons) to the inlined column regardless of position —
 see "Full inlining" below, a wholly separate code path from the position-based one.
 `-inline-body-css` only moves body CSS from deferred-external to inlined; it never
@@ -32,7 +32,7 @@ against the tokens (class/id names) actually reachable from that one page: its o
 rendered HTML, any inline `<script>` body, and any local `<script src>` file it
 references (so classes assembled client-side in JS template literals still count as
 "used"). A selector with no matching token on this page is dropped. This is what makes
-each page's inlined CSS scoped to *that page* instead of carrying the whole site's
+each page's inlined CSS scoped to _that page_ instead of carrying the whole site's
 stylesheet — see `-css-safelist` below for the escape hatch when a class is added by
 something the scanner can't see (e.g. a third-party script, or markup built from a
 string concatenation the scanner doesn't recognize).
@@ -57,9 +57,13 @@ Document position signals loading priority — mirroring the JS-at-end conventio
 - **`<link rel="stylesheet">` in `<body>`** → kept external, transformed to the deferred
   pattern:
   ```html
-  <link rel="stylesheet" href="component.a1b2c3d4.css"
-        media="print" onload="this.media='all'">
-  <noscript><link rel="stylesheet" href="component.a1b2c3d4.css"></noscript>
+  <link
+    rel="stylesheet"
+    href="component.a1b2c3d4.css"
+    media="print"
+    onload="this.media='all'"
+  />
+  <noscript><link rel="stylesheet" href="component.a1b2c3d4.css" /></noscript>
   ```
   `media="print"` allows the browser to fetch without blocking rendering; `onload` applies
   the styles once ready. The `<noscript>` fallback handles JS-disabled environments. The
@@ -114,6 +118,7 @@ secondary to CSS inlining: even without them, FOUC is already eliminated by the 
 ### 3. SVG icon inlining (`buildcmd.go` — `inlineLocalSVGs`)
 
 For every `<img src="local.svg">` referencing a local SVG file smaller than 8 KB:
+
 - Replaces the `<img>` tag with the full `<svg>` XML content inline.
 - Strips the `<?xml ...?>` processing instruction (invalid in HTML5).
 - Merges the `<img>`'s `class` attribute into the `<svg>` root element's `class`.
@@ -130,12 +135,14 @@ normal build pipeline only (skipped when `-inline-assets` is set, where
 ### 4. JS size-threshold inlining with cross-page sharing awareness (`buildcmd.go` — `inlineSmallLocalScripts`, `collectSharedScripts`)
 
 For every `<script src="...">` referencing a local file below the threshold:
+
 - Replaces the tag with an inline `<script>` block containing the file's content.
 - `type="module"` scripts are always skipped (module scoping/`import` semantics break
   when inlined).
 - Files at or above the threshold stay external and are fingerprinted.
 
 **Flags:**
+
 - **`-js-inline-threshold`** (default 8192 bytes; set 0 to disable) — applies to all scripts,
   or only to single-page scripts when `-js-shared-inline-threshold` is also set.
 - **`-js-shared-inline-threshold`** (default -1 = disabled) — when set to a value ≥ 0,
@@ -200,27 +207,151 @@ placeholder generation below — a separate behaviour change. An authored
 `lcp-image-not-lazy` convention gate reports it, so the decision is made in
 review rather than by a transform.
 
+### 4c. LCP image preload (`transform.go` — `injectLCPImagePreload`)
+
+Unconditional. The `<img>` marked `fetchpriority="high"` by 4b (or by an
+author) also gets a `<link rel="preload" as="image" href="..."
+fetchpriority="high">`.
+
+**It is injected at the top of `<head>`, not before `</head>` like every other
+injection in `transformPage`, and that is the entire point.** A preload is
+worth the distance between where the preload scanner can first see the URL and
+where the `<img>` actually sits in the byte stream. With CSS inlined (section
+
+1. that distance is most of the document. Measured on a built artwork page of
+   `vanessa-sogari-website`: 95,693 bytes total, 60,362 of them one inlined
+   `<style>` opening at byte 2,908; `</head>` at 63,753; the LCP `<img>` at
+   72,063. Appended before `</head>` the hint lands at 63,753 and saves ~8KB.
+   Placed after `<head>` opens it lands at ~900 and saves ~71KB — roughly 355ms
+   on a 1.6Mbps link.
+
+It stays after `<meta charset>` and after any `<base href>` injected by
+`injectBaseHref` — the charset must remain the first thing in `<head>`, and a
+`<base>` preceding the hint would change what the hint resolves to. Both cost
+a few dozen bytes out of ~72,000.
+
+Four cases emit nothing rather than guess:
+
+| Case                            | Why                                                                                                                                                                                                                                                                  |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| no `fetchpriority="high"` image | the page has no LCP candidate to hint                                                                                                                                                                                                                                |
+| the image carries `srcset`      | the browser picks a candidate the hint cannot name, so a plain `href` preload can fetch a **second**, unused bitmap. Matching needs `imagesrcset`/`imagesizes`, and the asset pipeline cannot yet discover srcset candidates (it fingerprints and copies `src` only) |
+| external origin                 | cross-origin wants the preconnect section 1 already emits, not a preload on a fresh connection                                                                                                                                                                       |
+| `data:` URI with no `data-src`  | raster-inlined by section 6; the bytes are already in the document                                                                                                                                                                                                   |
+
+The LQIP case is deliberately **not** skipped: `src` holds the placeholder and
+`data-src` the real bitmap, which is exactly the fetch worth starting early.
+
+Runs immediately after 4b, because on most pages `fetchpriority="high"` is
+added _there_ rather than by the template — placed earlier it saw only the
+author-marked minority and silently skipped five of this site's thirteen
+pages. It therefore runs before fingerprinting: the plain local href it copies
+is rewritten to the `<img>`'s own content hash by section 7, which rewrites
+`rel="preload"` hrefs. Same contract as 4a.
+
 ### 5. LQIP — blur-up placeholders for above-fold images (`lqip.go`)
 
+On by default; **`-lqip=false`** is the opt-out, and the `-lqip-*` flags below tune it.
+
 For every `<img loading="eager" src="local.file">` (raster only — SVGs skipped):
-- Decodes the image, scales to 20 px wide (nearest-neighbour), encodes as quality-20 JPEG.
+
+- Decodes the image and scales it to **`-lqip-width`** px wide (default 20) by
+  averaging each destination pixel's whole source block, encoding the result as a
+  **`-lqip-quality`** JPEG (default 20).
 - Replaces `src` with the base64 data URI (shows the blurry thumbnail immediately),
   moves the original path to `data-src`.
-- Adds `class="lqip-pending"` (CSS: `filter: blur(8px); transition: filter .3s`).
+- Adds `class="lqip-pending"`, and injects the one rule that styles it:
+  `filter: blur(<-lqip-blur>px); transition: filter <-lqip-fade-ms>ms ease`
+  (defaults 8px / 300ms). Set both to 0 and no `<style>` is injected at all.
 - Injects one `<style>` block and one `<script>` block per page: the script swaps in
   the full image (from `data-src`) when it loads, removing the blur class.
 
+Three things about this are decisions rather than details:
+
+- **The placeholder's height is rounded, not truncated.** A 1600×1110 source at
+  width 20 is 13.875 px tall; flooring it to 13 gave the placeholder an aspect
+  ratio 6.7% off the real image, so the picture visibly changed shape as it
+  sharpened. (Vanessa, 2026-12-08, on vanessasogari.com's artwork lightbox.)
+- **Transparency is flattened onto `-lqip-matte`** (default `#ffffff`). JPEG has
+  no alpha channel, so a cut-out PNG/WebP has to land on some colour, and the
+  straight premultiplied copy this used to do made transparent mean _black_ — a
+  black slab in the placeholder for a cut-out on a light page. A dark-ground
+  site should pass its own background colour.
+- **Keying on `loading="eager"` is not configurable**, because the injected
+  script starts every placeholder's real fetch immediately: a placeholder on a
+  `loading="lazy"` image would defeat the deferral that attribute asks for. Opt
+  an image in by marking it eager; opt the site out with `-lqip=false`.
+
+A site whose CSS sizes an image with `inline-size: auto` (or `width: auto`) is
+the one case that needs care: `auto` resolves against the **loaded bitmap**, so
+for as long as the placeholder is the bitmap, that element is 20 px wide. Pin the
+axis for `.lqip-pending`, or turn the pass off.
+
 Requires `golang.org/x/image/webp` for WebP decode. JPEG and PNG use stdlib.
 Runs before fingerprinting so `data-src` gets fingerprinted to the hashed filename.
+
+### 5a. Responsive `srcset` generation (opt-in; `srcset.go` — `generateResponsiveSrcset`)
+
+Optional; controlled by **`-generate-srcset`** (default off — existing build output is
+byte-for-byte unchanged until a site sets this). For every local raster `<img src="...">`
+wide enough to benefit:
+
+- Reads the image's intrinsic width (`mediameta.ImageDimensions` — a cheap header read, no
+  full decode).
+- Works out which configured rungs it supports: every width in **`-srcset-widths`**
+  (default `480,960`, ascending, comma-separated) strictly narrower than the source image,
+  plus the source image's own width as an **uncapped top rung** (never upscaled). An image
+  narrower than the second-smallest usable rung (fewer than two real candidates) is left
+  untouched entirely — not a responsive image, just one redundant re-encode.
+- Generates each rung by shelling out to the **`cwebp` CLI** — `cwebp -quiet -q
+  <-srcset-quality, default 80> -resize <width> 0 <source> -o <output>` — producing a lossy
+  WebP at that width with the aspect ratio preserved. The same source image is only ever
+  encoded once per build even when referenced by multiple pages (an in-memory, per-build
+  cache keyed by source path + width).
+- Each generated candidate goes through the **same content-hash fingerprint+copy treatment**
+  every other local asset gets (`fingerprint.go`'s `assetContentHash` / `insertHashInPath`):
+  `images/portrait.jpg` at 480w becomes `images/portrait-480w.<hash>.webp`, written directly
+  to the output directory. This is the gap the feature exists to close: before it, even a
+  hand-authored `srcset` had its candidate files never copied into `dist/` (404s) and never
+  fingerprinted — see any consuming site's `img.gohtml`-style partial for the comment
+  documenting this from the template author's side, and `internal/conventions/
+  rules_assetrefs.go`'s `resolvable-asset-refs` rule, which already inspected `srcset` for
+  exactly this failure mode before this feature generated one.
+- Adds the computed `srcset` to the tag, plus a `sizes` attribute (**`-srcset-sizes`**,
+  default `100vw`) **only if the tag doesn't already have one** — this compiler has no
+  page-layout information, so a single site-wide value is the opt-in's entire extent of
+  art-direction. An `<img>` that already carries a `srcset` (hand-authored, or produced by
+  an earlier call over the same markup) is never overwritten.
+
+**Requires the `cwebp` CLI (system package `webp`) on `PATH`** — override its name/path
+with **`-cwebp-bin`**. This is the compiler's first build-time dependency on an external
+binary: no pure-Go encoder produces *lossy* WebP today — `golang.org/x/image/webp` (already
+a dependency, used by LQIP above) is decode-only, and the pure-Go WebP *write* paths that
+exist are lossless VP8L only, which is typically **larger** than a lossy source on
+photographic/painterly content. `prepareBuild` resolves `cwebp` via `exec.LookPath` and
+fails the build immediately, with an actionable error naming the missing binary and the
+install command, if `-generate-srcset` is set and it isn't found — never partway through
+page rendering, and never a panic. `containers/Dockerfile.cli`'s runtime image installs the
+`webp` package so the published container can run this capability once a site opts in.
+
+Skips mirror the rest of this pipeline's graceful-degradation precedent (an unsupported
+image here never fails the build, it just leaves that one `<img>` alone): external refs,
+data URIs (an LQIP- or raster-inline-processed image — runs after LQIP so an LQIP
+placeholder's data-URI `src` is correctly skipped), SVGs, an already-`srcset`'d tag, an
+asset that doesn't exist, and anything that fails to decode as a supported raster format.
 
 ### 6. Small raster image inlining (`buildcmd.go` — `inlineSmallLocalRasterImages`)
 
 Optional; controlled by **`-raster-inline-threshold`** (default 0 = disabled).
 
 For every `<img src="...">` whose src is a local raster file smaller than the threshold:
+
 - Replaces `src` with a base64 data URI (same mechanism as `-inline-assets` images).
 - Skips images whose `src` is already a data URI (i.e., LQIP-processed images).
 - Skips SVG files (handled by `inlineLocalSVGs` above).
+- Skips any tag that already carries a `srcset` (generated by 5a above, or hand-authored):
+  a browser honouring `srcset` never falls back to `src`, so inlining it too would only add
+  dead bytes to the page.
 - Runs **after** LQIP so the `isDataURI` guard correctly excludes LQIP placeholders.
 
 Trade-off: inlined images cannot be cached separately from the HTML page. Appropriate for
@@ -267,8 +398,18 @@ with an unused-asset error (`internal/assetusage`). Two flags narrow this check:
 - **`-passthrough-files <path,path,...>`** (comma-separated, relative to the assets dir,
   each a file or directory) — copies the extra paths verbatim to dist, the same way the
   hardcoded well-known files (`favicon.ico`, `robots.txt`, ...) are. For files that
-  aren't reachable through the template pipeline at all (e.g. a legacy static demo page)
-  rather than merely exempt from the usage check.
+  aren't reachable through the template pipeline at all (e.g. a legacy static demo page,
+  or a downloadable PDF only ever linked via `<a href>`) rather than merely exempt from
+  the usage check. The same list is also passed to `internal/linkcheck`, so a template
+  that links to one of these paths with a real `<a href>` is not reported as a broken
+  link — `collectReachable` only ever indexes generated `*.html` pages, so without this
+  a passthrough file you actually link to would fail the build despite existing.
+  Unlike the hardcoded well-known files, which are skipped when absent, **a declared
+  passthrough path that does not exist fails the build** (all missing entries are
+  reported at once, naming the assets dir they were resolved against). That strictness
+  is what makes the link-check exemption safe to grant by declaration: were a missing
+  path dropped silently, a typo would skip the copy _and_ exempt the `<a href>`, shipping
+  a dead download that neither gate caught.
 
 ### 8. External asset mirroring (flag: `-mirror-external-assets`)
 

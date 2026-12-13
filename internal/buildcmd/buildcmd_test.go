@@ -24,6 +24,13 @@ const (
 	fileAgendaGoHTML     = "agenda.gohtml"
 	fileIndexHTML        = "index.html"
 
+	// keyRecaptchaSiteKey is the site-data key -recaptcha-site-key overrides;
+	// prodRecaptchaKey stands in for the value a data repo commits and
+	// testRecaptchaKey for the per-environment value the flag passes instead.
+	keyRecaptchaSiteKey = "recaptcha_site_key"
+	prodRecaptchaKey    = "prod-key-from-site-data"
+	testRecaptchaKey    = "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"
+
 	mainCSSContent   = "body { color: #000; }\n"
 	buildRunFailed   = "build run failed: %v"
 	readingAgendaFmt = "reading agenda output: %v"
@@ -275,6 +282,111 @@ func TestRun_DisablingListingsSection_RemovesHubPageSitemapEntryAndCarouselData(
 	index := mustReadFile(t, filepath.Join(outDir, fileIndexHTML))
 	if !strings.Contains(string(index), `data-count="0"`) {
 		t.Fatalf("expected disabled listings section to leave no stale carousel data on the home page, got %s", string(index))
+	}
+}
+
+// TestInjectRecaptchaSiteKey covers the three states -recaptcha-site-key can be
+// in. The injector runs after contract validation (loadOptionalContent), so all
+// that is in play here is the already-merged site-data map: an empty flag must
+// leave the data repo's own value alone, and a non-empty one must win over it
+// whether or not the merged layers produced a value at all.
+func TestInjectRecaptchaSiteKey(t *testing.T) {
+	const dataRepoKey = "key-from-data-repo"
+
+	t.Run("empty key leaves the site-data value in place", func(t *testing.T) {
+		sd := map[string]any{keyRecaptchaSiteKey: dataRepoKey}
+		injectRecaptchaSiteKey(sd, "")
+		if got := sd[keyRecaptchaSiteKey]; got != dataRepoKey {
+			t.Errorf("recaptcha_site_key = %v, want the untouched site-data value %q", got, dataRepoKey)
+		}
+	})
+
+	t.Run("empty key adds nothing when site data declares none", func(t *testing.T) {
+		sd := map[string]any{}
+		injectRecaptchaSiteKey(sd, "")
+		if got, ok := sd[keyRecaptchaSiteKey]; ok {
+			t.Errorf("expected no recaptcha_site_key entry to be created, got %v", got)
+		}
+	})
+
+	t.Run("non-empty key overwrites the merged site-data value", func(t *testing.T) {
+		sd := map[string]any{keyRecaptchaSiteKey: dataRepoKey, "other": "untouched"}
+		injectRecaptchaSiteKey(sd, "key-from-flag")
+		if got := sd[keyRecaptchaSiteKey]; got != "key-from-flag" {
+			t.Errorf("recaptcha_site_key = %v, want the flag override %q", got, "key-from-flag")
+		}
+		if got := sd["other"]; got != "untouched" {
+			t.Errorf("unrelated site-data entry = %v, want it left alone", got)
+		}
+	})
+
+	t.Run("non-empty key sets the value when site data declares none", func(t *testing.T) {
+		sd := map[string]any{}
+		injectRecaptchaSiteKey(sd, "key-from-flag")
+		if got := sd[keyRecaptchaSiteKey]; got != "key-from-flag" {
+			t.Errorf("recaptcha_site_key = %v, want the flag override %q", got, "key-from-flag")
+		}
+	})
+}
+
+// setupRecaptchaSiteDataTestSite builds a website root whose checked-in site
+// data already declares a recaptcha_site_key (standing in for the data repo's
+// production key) and whose single page renders it, so a build can be observed
+// to ship one key or the other.
+func setupRecaptchaSiteDataTestSite(t *testing.T) string {
+	t.Helper()
+	websiteRoot := newTestWebsiteRoot(t)
+	testutil.WriteFiles(t, map[string]string{
+		filepath.Join(websiteRoot, "src", "assets", "css", fileMainCSS): mainCSSContent,
+		filepath.Join(websiteRoot, "src", "data", fileSiteYAML):         "recaptcha_site_key: " + prodRecaptchaKey + "\n",
+		filepath.Join(websiteRoot, "src", "data", fileSiteContractYAML): "",
+		filepath.Join(websiteRoot, "src", "templates", "pages", fileAgendaGoHTML): `{{define "page"}}` +
+			`<main data-recaptcha="{{.SiteData.recaptcha_site_key}}">agenda</main>{{end}}`,
+	})
+	return websiteRoot
+}
+
+// TestRun_RecaptchaSiteKeyFlag_OverridesRenderedSiteDataValue is the end-to-end
+// half: the key the flag passes, not the one the data repo committed, is what
+// reaches the rendered HTML.
+func TestRun_RecaptchaSiteKeyFlag_OverridesRenderedSiteDataValue(t *testing.T) {
+	websiteRoot := setupRecaptchaSiteDataTestSite(t)
+	outDir := t.TempDir()
+
+	if err := Run([]string{
+		flagWebsiteRoot, websiteRoot,
+		flagOut, outDir,
+		"-recaptcha-site-key", testRecaptchaKey,
+	}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	rendered := string(mustReadFile(t, filepath.Join(outDir, fileAgendaHTML)))
+	if !strings.Contains(rendered, `data-recaptcha="`+testRecaptchaKey+`"`) {
+		t.Errorf("expected the -recaptcha-site-key value in the rendered page, got %s", rendered)
+	}
+	if strings.Contains(rendered, prodRecaptchaKey) {
+		t.Errorf("expected the site-data key to be overridden, but it still reached the page: %s", rendered)
+	}
+}
+
+// TestRun_WithoutRecaptchaSiteKeyFlag_KeepsSiteDataValue is the contrast case:
+// with the flag absent the data repo's own value is what ships, so the override
+// cannot silently blank a production key.
+func TestRun_WithoutRecaptchaSiteKeyFlag_KeepsSiteDataValue(t *testing.T) {
+	websiteRoot := setupRecaptchaSiteDataTestSite(t)
+	outDir := t.TempDir()
+
+	if err := Run([]string{
+		flagWebsiteRoot, websiteRoot,
+		flagOut, outDir,
+	}, testutil.DiscardLogger()); err != nil {
+		t.Fatalf(buildRunFailed, err)
+	}
+
+	rendered := string(mustReadFile(t, filepath.Join(outDir, fileAgendaHTML)))
+	if !strings.Contains(rendered, `data-recaptcha="`+prodRecaptchaKey+`"`) {
+		t.Errorf("expected the site-data recaptcha key to survive an unflagged build, got %s", rendered)
 	}
 }
 

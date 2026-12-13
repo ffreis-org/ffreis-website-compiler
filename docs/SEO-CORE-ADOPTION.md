@@ -8,8 +8,14 @@ and this file records exactly why, so the next person does not re-measure it.
 | --- | --- | --- |
 | `internal/outputcheck` | `pkg/outputcheck` | **adopted** — byte-identical |
 | `internal/sitemap` | `pkg/sitemap` | **adopted** — byte-identical |
+| `internal/conventions/htmlscan` | `pkg/htmlscan` | **adopted** — byte-identical modulo the export rename |
 | `internal/conventions` | `pkg/conventions` | **not adopted** — library is behind |
 | `internal/linkcheck` | `pkg/linkcheck` | **not adopted** — library API is narrower |
+
+All three adoptions are on `main` as of #179. The two that are not are still
+local, and the gap on `linkcheck` has **widened** since this was written: its
+`Validate`/`ValidateAndReport` now take a fifth parameter, `passthroughFiles`,
+on top of the `runtimePrefixes` the library already lacked.
 
 ## Why `go test ./...` cannot answer this question
 
@@ -117,20 +123,41 @@ Until then, `internal/conventions` and `internal/linkcheck` stay here. Do not
 regression wearing a refactor's clothes, and the tests that would have caught it
 get deleted in the same commit.
 
-## Two blockers before any of this can merge
+## Blockers — one closed, one open and now load-bearing
 
-* **No release tag.** `ffreis-seo-core` has `main` and no tags. `go.mod` carries
-  a local absolute `replace`, which works on one machine and nowhere else, so
-  CI on this branch cannot pass. Replace it with
-  `require github.com/ffreis-org/ffreis-seo-core vX.Y.Z` and drop the
-  `replace`, in one commit, once a tag exists.
-* **Visibility.** This module is public (`FelipeFuhr/ffreis-website-compiler`);
-  `ffreis-seo-core` is private under `ffreis-org`. A public Go module that
-  depends on a private one is unbuildable for everyone else. The library is
-  being made public precisely so this import is legitimate — wait for the flip.
-  Do **not** reach for `GOPRIVATE` or a `GIT_AUTH_TOKEN` in a workflow here: a
-  public module that needs a credential to build is broken, and needing one is
-  the signal that the flip has not happened yet.
+* **~~No release tag.~~ Closed.** `ffreis-seo-core` is tagged `v0.1.0` and
+  `go.mod` carries `require github.com/ffreis-org/ffreis-seo-core v0.1.0` with
+  no `replace`. The local absolute-path `replace` this branch originally used
+  is gone.
+
+* **Visibility. STILL OPEN, and it has gone from theoretical to real.**
+  `ffreis-org/ffreis-website-compiler` is **public**;
+  `ffreis-org/ffreis-seo-core` is **private**. A public Go module that depends
+  on a private one cannot be built by anyone outside the org — `go build` dies
+  on `could not read Username for 'https://github.com'`.
+
+  The prediction in the original draft of this file was exact, and it is worth
+  recording that it came true rather than quietly deleting it. It said: do not
+  reach for `GOPRIVATE` or a `GIT_AUTH_TOKEN` in a workflow here, because
+  *needing* one is the signal that the flip has not happened yet.
+
+  That is precisely what the fleet then did. Every workflow in this repo now
+  passes `goprivate: "github.com/ffreis-org/*"` and
+  `GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}` (#186), and the
+  container build does the same through a BuildKit secret mount (#196). Those
+  changes are correct and necessary — CI has to work today — but they fix *our*
+  ability to build, not *anyone else's*. The public repo is still unbuildable
+  from a clean clone by any reader who has one.
+
+  The one-line close:
+
+  ```
+  gh repo edit ffreis-org/ffreis-seo-core --visibility public \
+    --accept-visibility-change-consequences
+  ```
+
+  Until that runs, treat every `GIT_AUTH_TOKEN` in this repo's workflows as a
+  marker for this open item, not as settled design.
 
 Note for local work: `GOPRIVATE` is empty on the dev host, so a `go get` against
 a private fleet module falls through to an HTTPS clone that cannot prompt — and

@@ -87,6 +87,12 @@ var (
 	// baseHrefTagRE extracts the href value from a <base href="..."> tag.
 	baseHrefTagRE = regexp.MustCompile(`(?is)<base\s+[^>]*href=["']([^"']+)["'][^>]*>`)
 
+	// metaCharsetTagRE matches the document's encoding declaration in either
+	// spelling the HTML spec allows: <meta charset="utf-8"> and the legacy
+	// <meta http-equiv="Content-Type" content="text/html; charset=utf-8">.
+	// Used to keep head injections from preceding it.
+	metaCharsetTagRE = regexp.MustCompile(`(?is)<meta\s+[^>]*charset[^>]*>`)
+
 	// Regexes for validateRenderedPageStructure.
 	titleTagRE        = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	h1TagRE           = regexp.MustCompile(`(?is)<h1[^>]*>(.*?)</h1>`)
@@ -186,7 +192,12 @@ func Run(args []string, logger *slog.Logger) error {
 	// compiled. Declared in site data so the site that owns the links owns the
 	// exemption, and mergeable from the flag for a caller that knows better.
 	runtimePrefixes := append(opts.runtimePrefixes, resolveRuntimePrefixes(siteDataResult.Data)...)
-	if err := linkcheck.ValidateAndReport(opts.outDir, opts.basePath, siblingBasePaths, runtimePrefixes); err != nil {
+	// opts.passthroughFiles is the same list -passthrough-files copied
+	// verbatim into opts.outDir, so a template that links to one with a real
+	// <a href> (a downloadable PDF, say) does not fail here despite the file
+	// genuinely existing — see internal/linkcheck's doc comment for why
+	// collectReachable alone can't already know this.
+	if err := linkcheck.ValidateAndReport(opts.outDir, opts.basePath, siblingBasePaths, runtimePrefixes, opts.passthroughFiles); err != nil {
 		return fmt.Errorf("link validation: %w", err)
 	}
 	logger.Info("internal link check passed", "out_dir", opts.outDir)
@@ -215,6 +226,18 @@ func prepareBuild(args []string, logger *slog.Logger) (opts buildOptions, assets
 	opts, err = parseBuildOptions(args)
 	if err != nil {
 		return
+	}
+
+	// Resolved and validated here (fails the build fast, before any page is
+	// rendered) rather than lazily on first use inside transformPage — the
+	// same "fail fast on a missing external tool" shape as
+	// maybeRunSanityDirChecks resolving python3/ruby via exec.LookPath.
+	opts.srcsetGen = newSrcsetGenerator(opts)
+	if opts.srcsetGen != nil {
+		if checkErr := opts.srcsetGen.checkAvailable(); checkErr != nil {
+			err = checkErr
+			return
+		}
 	}
 
 	assetsDir, templatesDir, err = resolveBuildPaths(opts)
@@ -255,6 +278,11 @@ func loadOptionalContent(opts buildOptions, siteData map[string]any) (*optionalC
 	// validation), so sections.<name> needs no contract entry and cannot dangle.
 	// Templates + filterInternalPages + the sitemap read these via sectionEnabled.
 	injectSectionFlags(siteData, opts.disabledSections)
+
+	// Same post-validation window, same reason: -recaptcha-site-key replaces the
+	// merged recaptcha_site_key scalar, which the strict layer merge would reject
+	// if it were expressed as an extra site-data layer instead.
+	injectRecaptchaSiteKey(siteData, opts.recaptchaSiteKey)
 
 	// A disabled section (sections.<name>: false) loads no content, so no
 	// listing/detail pages, RSS, or home carousel are produced for it. Combined
@@ -521,7 +549,7 @@ func writePages(logger *slog.Logger, opts buildOptions, pages []sitegen.PageTemp
 	// writeHashedAssets pass below. Gated the same way maybeCopyAssets is: no
 	// static assets at all means no manifest processing either.
 	if opts.copyAssets && !opts.inlineAssets {
-		if err := writeManifestFiles(assetsDir, opts.outDir, opts.basePath, allToCopy); err != nil {
+		if err := writeManifestFiles(assetsDir, opts.outDir, opts.basePath, allToCopy, logger); err != nil {
 			return fmt.Errorf("writing manifest files: %w", err)
 		}
 	}
@@ -776,6 +804,24 @@ func injectSectionFlags(siteData map[string]any, disabled []string) {
 		sections[name] = false
 	}
 	siteData["sections"] = sections
+}
+
+// injectRecaptchaSiteKey overwrites siteData["recaptcha_site_key"] with key so a
+// deployment can supply its own reCAPTCHA site key — Google's always-passing test
+// key on dev, say — instead of the one its data repo carries. An empty key is a
+// no-op, leaving the site-data value in place.
+//
+// Like injectSectionFlags this runs after contract validation, and that is what
+// makes the override possible at all: the site-data layer merge is strict (see
+// mergeIntoStrict in internal/sitegen/site_data_layers.go), so the same scalar
+// defined by two layers is a hard build error and an override cannot be another
+// layer file. Writing it post-validation also means the key needs no contract
+// entry of its own when the site data declares none.
+func injectRecaptchaSiteKey(siteData map[string]any, key string) {
+	if key == "" {
+		return
+	}
+	siteData["recaptcha_site_key"] = key
 }
 
 // pruneDisabledSectionData removes references to disabled sections from the site

@@ -1,5 +1,41 @@
 # Changelog
 
+## [2.3.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.2.1...v2.3.0) (2026-12-12)
+
+
+### Features
+
+* **buildcmd:** add -recaptcha-site-key to override the site-data value ([#185](https://github.com/ffreis-org/ffreis-website-compiler/issues/185)) ([4b6f90f](https://github.com/ffreis-org/ffreis-website-compiler/commit/4b6f90f0a1d0c2fae504871d9bbfe6b754607b43))
+
+## [2.2.1](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.2.0...v2.2.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **assets:** stop a stale hashed copy from clobbering a fixed manifest ([#183](https://github.com/ffreis-org/ffreis-website-compiler/issues/183)) ([8f0e2e8](https://github.com/ffreis-org/ffreis-website-compiler/commit/8f0e2e8189d0c200ad98c71f8d505c51349c0c79))
+
+## [2.2.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.1.3...v2.2.0) (2026-12-06)
+
+
+### Features
+
+* **sitegen:** order a site-data collection by each item's own weight ([#178](https://github.com/ffreis-org/ffreis-website-compiler/issues/178)) ([c27939f](https://github.com/ffreis-org/ffreis-website-compiler/commit/c27939f0cbff87c25791b360ed0f41bbace5adfc))
+
+## [2.1.3](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.1.2...v2.1.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* **buildcmd:** fail the build on a declared passthrough path that is missing ([#176](https://github.com/ffreis-org/ffreis-website-compiler/issues/176)) ([47ceaaf](https://github.com/ffreis-org/ffreis-website-compiler/commit/47ceaafc9800bb46230633581cc42b1f74257348))
+
+## [2.1.2](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.1.1...v2.1.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* **ci:** drop the non-compliant PAT so release-please can run again ([#174](https://github.com/ffreis-org/ffreis-website-compiler/issues/174)) ([d21b345](https://github.com/ffreis-org/ffreis-website-compiler/commit/d21b34593feac02868fb89b9c630edc64499daf0))
+* **linkcheck:** recognize -passthrough-files targets as valid links ([#173](https://github.com/ffreis-org/ffreis-website-compiler/issues/173)) ([739fb5f](https://github.com/ffreis-org/ffreis-website-compiler/commit/739fb5f9362eed86ce8527e951cbdf14d065f8fd))
+
 ## [2.1.1](https://github.com/FelipeFuhr/ffreis-website-compiler/compare/v2.1.0...v2.1.1) (2026-11-25)
 
 

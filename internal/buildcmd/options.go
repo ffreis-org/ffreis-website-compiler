@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"ffreis-website-compiler/internal/cmdutil"
@@ -64,20 +65,63 @@ type buildOptions struct {
 	// compiler-rendered template and has no other way to reach the output.
 	passthroughFiles      []string
 	rasterInlineThreshold int
-	siblingBasePaths      []string
-	runtimePrefixes       []string
-	mirrorExternalAssets  bool
-	mirroredAssetsDir     string
-	enableSanity          bool
-	strictContract        bool
-	runOutputTests        bool
-	outputTestManifest    string
+	// generateSrcset, when true, generates resized lossy WebP variants
+	// (srcsetWidths, plus the source image's own width as an uncapped top
+	// rung) for local raster <img> tags wide enough to benefit, and injects
+	// srcset/sizes attributes — see srcset.go. Off by default: an existing
+	// site's build output is byte-for-byte unchanged until this is set.
+	//
+	// Requires the cwebp CLI (system package "webp") on PATH — see
+	// -cwebp-bin — because no pure-Go encoder produces lossy WebP today;
+	// golang.org/x/image/webp (already a dependency, used by lqip.go) is
+	// decode-only. This is the compiler's first build-time dependency on an
+	// external binary; see .claude/reference/automatic-page-transforms.md.
+	generateSrcset bool
+	srcsetWidths   []int // ascending, validated in parseBuildOptions
+	srcsetQuality  int   // cwebp -q value, 0-100
+	srcsetSizes    string
+	cwebpBin       string
+	// srcsetGen is populated by prepareBuild from the fields above (nil when
+	// generateSrcset is false) and carries the cross-page dedup cache so the
+	// same source image is only ever encoded once per build — see srcset.go.
+	// Mirrors sharedScripts below: a field populated at runtime rather than
+	// directly by flag parsing, read by transformPage via opts.
+	srcsetGen *srcsetGenerator
+
+	// lcpImagePreload controls injectLCPImagePreload. On by default; a site
+	// turns it off when it hand-authors its own image hints, or when a build
+	// is being compared against a frozen markup reference that predates the
+	// transform (vanessa-sogari-website's design-parity gate does exactly
+	// that -- a delivery hint counted as a skeleton node would read as design
+	// drift and fail a floor that only ratchets up).
+	lcpImagePreload bool
+	// lqip configures the blur-up placeholder pass (lqip.go): whether it runs
+	// at all, the placeholder's pixel width, its JPEG quality, the CSS blur
+	// and fade applied while the real image loads, and the colour transparent
+	// source pixels are flattened onto. Defaults come from
+	// defaultLQIPOptions(); the -lqip-* flags override each field.
+	lqip                 lqipOptions
+	siblingBasePaths     []string
+	runtimePrefixes      []string
+	mirrorExternalAssets bool
+	mirroredAssetsDir    string
+	enableSanity         bool
+	strictContract       bool
+	runOutputTests       bool
+	outputTestManifest   string
 	// disabledSections lists content sections (see sectionTable in sections.go
 	// for the current set) to hide: their pages, nav/footer entries, home-page
 	// blocks, and sitemap URLs are omitted. Injected into siteData as
 	// sections.<name>: false AFTER contract validation, so it needs no contract
 	// entry and cannot dangle.
 	disabledSections []string
+	// recaptchaSiteKey overrides the recaptcha_site_key site-data value for this
+	// build — e.g. a dev deployment using Google's always-passing test key while
+	// the data repo carries the production key. Written into siteData AFTER
+	// contract validation, so it needs no contract entry and cannot trip the
+	// strict site-data layer merge, which rejects the same scalar being defined
+	// by two layers. Empty (the default) leaves the data-repo value in place.
+	recaptchaSiteKey string
 	// basePath mirrors site_data["base_path"] (e.g. "/en") and is populated by
 	// the build command after siteData is loaded. It is prepended to absolute
 	// asset references emitted by fingerprintLocalAssets so they remain
@@ -135,12 +179,31 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	var cssSafelistFlag string
 	fs.StringVar(&cssSafelistFlag, "css-safelist", "", "path to a YAML file listing selector substrings (class/attribute patterns a client script toggles after load, e.g. .active, [hidden]) that -prune-unused-css-per-page always keeps regardless of static HTML presence; defaults to <website-root>/src/data/css-safelist.yaml if present")
 	fs.IntVar(&opts.rasterInlineThreshold, "raster-inline-threshold", 0, "inline local raster <img> files smaller than this many bytes as base64 data URIs; 0 to disable; skips LQIP-processed images and SVGs")
+	fs.BoolVar(&opts.generateSrcset, "generate-srcset", false, "generate resized lossy WebP srcset candidates for local raster <img> tags wide enough to benefit (see -srcset-widths), and inject srcset/sizes attributes; each candidate gets the same content-hash fingerprint+copy treatment as every other local asset. REQUIRES the cwebp CLI (system package \"webp\") on PATH -- see -cwebp-bin; the build fails fast with an actionable error if it is missing. Off by default: existing build output is unchanged until this is set")
+	var srcsetWidthsFlag string
+	fs.StringVar(&srcsetWidthsFlag, "srcset-widths", "480,960", "comma-separated ascending pixel widths for -generate-srcset candidates, narrowest first; the source image's own intrinsic width is always added as an uncapped top rung, and a configured width >= that intrinsic width is dropped (never upscaled). Only used when -generate-srcset is set")
+	fs.IntVar(&opts.srcsetQuality, "srcset-quality", 80, "cwebp -q value (0-100) for -generate-srcset candidates. Only used when -generate-srcset is set")
+	fs.StringVar(&opts.srcsetSizes, "srcset-sizes", "100vw", "sizes attribute value written on every <img> -generate-srcset adds a srcset to; this compiler has no page-layout information, so one site-wide value is the opt-in's extent of art-direction. An <img> whose template already wrote a sizes attribute keeps it unchanged. Only used when -generate-srcset is set")
+	fs.StringVar(&opts.cwebpBin, "cwebp-bin", "cwebp", "name or path of the cwebp binary used to encode -generate-srcset candidates. Only used when -generate-srcset is set")
+	fs.BoolVar(&opts.lcpImagePreload, "lcp-image-preload", true, "inject a <link rel=\"preload\" as=\"image\"> at the top of <head> for the page's fetchpriority=\"high\" image, so the preload scanner finds it without parsing the inlined stylesheet first; -lcp-image-preload=false to opt out")
+
+	// LQIP (blur-up placeholders for loading="eager" images). On by default —
+	// these flags tune it, and -lqip=false is the opt-out. The defaults are
+	// the same constants defaultLQIPOptions() reads, so the two cannot drift.
+	fs.BoolVar(&opts.lqip.enabled, "lqip", true, "generate a tiny blurred placeholder for each local loading=\"eager\" raster image and swap in the full image once it loads; -lqip=false ships the real src directly, which a site whose CSS sizes an image from its intrinsic dimensions may need (a placeholder's intrinsic size is the placeholder's)")
+	fs.IntVar(&opts.lqip.width, "lqip-width", defaultLQIPWidth, fmt.Sprintf("width in pixels of the inlined blur-up placeholder (height follows the source's aspect ratio; a narrower source is never upscaled). Bigger is a better preview and more base64 in every page that shows the image; max %d", maxLQIPWidth))
+	fs.IntVar(&opts.lqip.quality, "lqip-quality", defaultLQIPQuality, "JPEG quality (1-100) of the inlined blur-up placeholder; low on purpose, since the result is blurred before anyone sees it")
+	fs.Float64Var(&opts.lqip.blur, "lqip-blur", defaultLQIPBlur, "CSS blur radius in px applied to the placeholder while the real image loads; 0 ships a visibly pixelated preview instead")
+	fs.IntVar(&opts.lqip.fadeMS, "lqip-fade-ms", defaultLQIPFadeMS, "milliseconds the placeholder's blur takes to clear once the full image has loaded; 0 clears it instantly")
+	var lqipMatteFlag string
+	fs.StringVar(&lqipMatteFlag, "lqip-matte", defaultLQIPMatte, "hex colour (#rgb or #rrggbb) that transparent source pixels are flattened onto, since JPEG has no alpha channel; default white suits a light page ground, a dark-ground site should pass its own background")
 	var siblingBasePathsFlag string
 	fs.StringVar(&siblingBasePathsFlag, "sibling-base-paths", "", "comma-separated URL prefixes of sibling deployments sharing the same CloudFront distribution (e.g. 'en,jp'); links under these prefixes are skipped by the internal link checker")
 	var runtimePrefixesFlag string
 	fs.StringVar(&runtimePrefixesFlag, "runtime-prefixes", "", "comma-separated URL prefixes served by a non-static origin behind the same hostname (e.g. '/api/'); links under these prefixes are skipped by the internal link checker because no file is ever compiled for them. Merged with any declared in site data under runtime_prefixes. A bare '/' is rejected")
 	var disableSectionsFlag string
 	fs.StringVar(&disableSectionsFlag, "disable-sections", "", disableSectionsHelpText())
+	fs.StringVar(&opts.recaptchaSiteKey, "recaptcha-site-key", "", "override the recaptcha_site_key value coming from site data (e.g. Google's always-passing test key on a dev build while the data repo holds the production key); injected after contract validation, so it needs no contract entry and cannot conflict with the strict site-data layer merge; empty leaves the site-data value in place")
 	var assetsIgnoreFlag string
 	fs.StringVar(&assetsIgnoreFlag, "assets-ignore", "", "comma-separated glob patterns (path.Match syntax, relative to the assets dir — e.g. 'js/examples/*.js,js/ports/*.js') exempting local css/js files from the unused-asset check: files kept for a reason other than a page loading them (type declarations, scripts a different tool runs)")
 	var passthroughFilesFlag string
@@ -199,6 +262,32 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 		return buildOptions{}, err
 	}
 
+	if opts.generateSrcset {
+		widths, err := parseSrcsetWidths(srcsetWidthsFlag)
+		if err != nil {
+			return buildOptions{}, err
+		}
+		if len(widths) == 0 {
+			return buildOptions{}, fmt.Errorf("-srcset-widths: at least one width is required when -generate-srcset is set")
+		}
+		opts.srcsetWidths = widths
+		if opts.srcsetQuality < 0 || opts.srcsetQuality > 100 {
+			return buildOptions{}, fmt.Errorf("-srcset-quality: must be between 0 and 100, got %d", opts.srcsetQuality)
+		}
+		if strings.TrimSpace(opts.cwebpBin) == "" {
+			return buildOptions{}, fmt.Errorf("-cwebp-bin: must not be empty")
+		}
+	}
+
+	matte, err := parseHexRGB(lqipMatteFlag)
+	if err != nil {
+		return buildOptions{}, fmt.Errorf("-lqip-matte: %w", err)
+	}
+	opts.lqip.matte = matte
+	if err := opts.lqip.validate(); err != nil {
+		return buildOptions{}, err
+	}
+
 	if assetsDirFlag == "" && siteDirFlag != "" {
 		assetsDirFlag = siteDirFlag
 	}
@@ -248,6 +337,30 @@ func splitCommaList(s string) []string {
 		}
 	}
 	return result
+}
+
+// parseSrcsetWidths parses -srcset-widths into a strictly ascending slice of
+// positive pixel widths. Ascending is enforced (rather than sorted
+// silently) because a descending or repeated entry is almost certainly a
+// typo, and candidateWidths (srcset.go) relies on ascending order to append
+// the source image's own width as the final, uncapped rung without a
+// separate dedup pass.
+func parseSrcsetWidths(s string) ([]int, error) {
+	var widths []int
+	for _, part := range splitCommaList(s) {
+		w, err := strconv.Atoi(part)
+		if err != nil {
+			return nil, fmt.Errorf("-srcset-widths: %q is not an integer", part)
+		}
+		if w <= 0 {
+			return nil, fmt.Errorf("-srcset-widths: %d is not a positive pixel width", w)
+		}
+		if len(widths) > 0 && w <= widths[len(widths)-1] {
+			return nil, fmt.Errorf("-srcset-widths: widths must be strictly ascending (%d after %d)", w, widths[len(widths)-1])
+		}
+		widths = append(widths, w)
+	}
+	return widths, nil
 }
 
 func resolveBuildPaths(opts buildOptions) (assetsDir string, templatesDir string, err error) {
