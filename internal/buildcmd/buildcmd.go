@@ -87,6 +87,12 @@ var (
 	// baseHrefTagRE extracts the href value from a <base href="..."> tag.
 	baseHrefTagRE = regexp.MustCompile(`(?is)<base\s+[^>]*href=["']([^"']+)["'][^>]*>`)
 
+	// metaCharsetTagRE matches the document's encoding declaration in either
+	// spelling the HTML spec allows: <meta charset="utf-8"> and the legacy
+	// <meta http-equiv="Content-Type" content="text/html; charset=utf-8">.
+	// Used to keep head injections from preceding it.
+	metaCharsetTagRE = regexp.MustCompile(`(?is)<meta\s+[^>]*charset[^>]*>`)
+
 	// Regexes for validateRenderedPageStructure.
 	titleTagRE        = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	h1TagRE           = regexp.MustCompile(`(?is)<h1[^>]*>(.*?)</h1>`)
