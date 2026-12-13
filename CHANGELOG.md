@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.5.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.4.0...v2.5.0) (2026-12-13)
+
+
+### Features
+
+* **conventions:** fail a build that ships a reCAPTCHA consumer with no key ([#206](https://github.com/ffreis-org/ffreis-website-compiler/issues/206)) ([786ebf7](https://github.com/ffreis-org/ffreis-website-compiler/commit/786ebf71cf8c21ea9b401d20e6e34da724257ec6))
+
+
+### Bug Fixes
+
+* **buildcmd:** recognize a language-switcher anchor by hreflang, not just class="lang-flag" ([#207](https://github.com/ffreis-org/ffreis-website-compiler/issues/207)) ([3fa8d85](https://github.com/ffreis-org/ffreis-website-compiler/commit/3fa8d8551a2f28f70208e990838cb54c0fccf80b))
+* **transform:** escape the values interpolated into emitted markup ([#204](https://github.com/ffreis-org/ffreis-website-compiler/issues/204)) ([b270d13](https://github.com/ffreis-org/ffreis-website-compiler/commit/b270d134c44481aaf2fa8087180c67c8216d4a17))
+
 ## [2.4.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.3.0...v2.4.0) (2026-12-13)
 
 
