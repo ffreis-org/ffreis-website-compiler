@@ -27,6 +27,16 @@ jobs:
       go-version: "1.25.8"
       timeout-minutes: 15
       goprivate: "github.com/ffreis-org/*"
+      # Keep this job on GitHub-hosted runners. The pin above moves
+      # general-run-commands.yml from a hardcoded `runs-on:
+      # ubuntu-latest` to `runs-on: ${{ fromJson(inputs.runner) }}`,
+      # whose input defaults to '["self-hosted","local"]' (upstream
+      # #147). Without this override the pin bump would silently
+      # migrate the job onto the homelab pool, where it queues behind
+      # the light runners instead of running. Matches the explicit
+      # overrides already in mutation.yml, devops-security.yml and
+      # devops-automation.yml.
+      runner: '["ubuntu-latest"]'
       commands: |-
         set -euo pipefail
         go run ./cmd/build-static -website-root ./examples/hello-world -out /tmp/example-default
