@@ -19,8 +19,8 @@ import (
 )
 
 // listingsFile is the on-disk shape: a top-level "listings:" key holding the
-// list (not a bare YAML list), matching the convention casaboa-data
-// established.
+// list (not a bare YAML list), matching the convention the first consuming
+// data repo established.
 type listingsFile struct {
 	Listings []map[string]any `yaml:"listings"`
 }
@@ -86,7 +86,7 @@ func withHref(l map[string]any) map[string]any {
 
 // ToSiteDataList converts loaded listings to the []any format Go templates
 // expect, and that a site's own client-side JS blob (e.g.
-// window.CASABOA_LISTINGS) may also read verbatim from site data. Each entry
+// window.LISTINGS) may also read verbatim from site data. Each entry
 // now also carries a computed "href" so client-side rendering can link to a
 // real, crawlable per-listing URL instead of an in-page anchor.
 func ToSiteDataList(list []map[string]any) []any {
