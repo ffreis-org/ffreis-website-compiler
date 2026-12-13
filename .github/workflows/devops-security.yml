@@ -68,10 +68,6 @@ jobs:
     with:
       languages: "go"
       source-root: "."
-      goprivate: "github.com/ffreis-org/*"
-    secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
-
   govulncheck:
     permissions:
       contents: read
@@ -81,10 +77,6 @@ jobs:
       working-directory: "."
       # govulncheck builds the module's call graph, so it needs to resolve
       # the private ffreis-seo-core dependency -- see go.mod's comment.
-      goprivate: "github.com/ffreis-org/*"
-    secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
-
   semgrep:
     permissions:
       contents: read
@@ -120,10 +112,6 @@ jobs:
     with:
       go-version: "1.25.8"
       working-directory: "."
-      goprivate: "github.com/ffreis-org/*"
-    secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
-
   snyk:
     if: false
     permissions:

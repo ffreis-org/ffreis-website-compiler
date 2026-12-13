@@ -13,9 +13,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Same as e2e.yml -- `go run ./cmd/build-static` needs the private
-  # ffreis-seo-core module, and general-run-commands.yml now carries a
-  # goprivate/GIT_AUTH_TOKEN input (devops/ffreis-workflows-general #186).
   # See e2e.yml's comment for the pin note.
   examples:
     permissions:
@@ -26,7 +23,6 @@ jobs:
       setup-go: true
       go-version: "1.25.8"
       timeout-minutes: 15
-      goprivate: "github.com/ffreis-org/*"
       # Keep this job on GitHub-hosted runners. The pin above moves
       # general-run-commands.yml from a hardcoded `runs-on:
       # ubuntu-latest` to `runs-on: ${{ fromJson(inputs.runner) }}`,
@@ -45,5 +41,3 @@ jobs:
           -templates-dir ./examples/hello-world/src/templates \
           -assets-dir ./examples/hello-world/src/assets \
           -out /tmp/example-explicit
-    secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
