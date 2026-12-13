@@ -31,6 +31,11 @@ jobs:
   mod-tidy:
     uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-mod-tidy-check.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
+      # Pinned to GitHub-hosted: this callee's `runner` input defaults to
+      # '["self-hosted","local"]', and the homelab pool cannot keep up --
+      # the job queues, then `cancel-in-progress` kills it on the next push,
+      # so the gate never reports. See this PR's description.
+      runner: '["ubuntu-latest"]'
       go-version: "1.25.8"
       working-directory: "."
       # ffreis-seo-core is a PRIVATE ffreis-org module, so the module resolver
@@ -40,11 +45,16 @@ jobs:
       # named passthrough below is required, not optional.
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
 
   fmt:
     uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-fmt.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
+      # Pinned to GitHub-hosted: this callee's `runner` input defaults to
+      # '["self-hosted","local"]', and the homelab pool cannot keep up --
+      # the job queues, then `cancel-in-progress` kills it on the next push,
+      # so the gate never reports. See this PR's description.
+      runner: '["ubuntu-latest"]'
       go-version: "1.25.8"
       working-directory: "."
 
@@ -59,11 +69,16 @@ jobs:
       pull-requests: read
     uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-lint.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
+      # Pinned to GitHub-hosted: this callee's `runner` input defaults to
+      # '["self-hosted","local"]', and the homelab pool cannot keep up --
+      # the job queues, then `cancel-in-progress` kills it on the next push,
+      # so the gate never reports. See this PR's description.
+      runner: '["ubuntu-latest"]'
       go-version: "1.25.8"
       working-directory: "."
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
 
   test:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
@@ -77,12 +92,17 @@ jobs:
       id-token: write
     uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-test.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
+      # Pinned to GitHub-hosted: this callee's `runner` input defaults to
+      # '["self-hosted","local"]', and the homelab pool cannot keep up --
+      # the job queues, then `cancel-in-progress` kills it on the next push,
+      # so the gate never reports. See this PR's description.
+      runner: '["ubuntu-latest"]'
       go-version: "1.25.8"
       working-directory: "."
       run-govulncheck: false
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
 
   # Whole-module (./...) line-coverage gate. Threshold 68, not the fleet's
   # usual 75: this is a real, currently-passing floor (measured 75.6% after
@@ -97,12 +117,17 @@ jobs:
       contents: read
     uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-coverage.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
+      # Pinned to GitHub-hosted: this callee's `runner` input defaults to
+      # '["self-hosted","local"]', and the homelab pool cannot keep up --
+      # the job queues, then `cancel-in-progress` kills it on the next push,
+      # so the gate never reports. See this PR's description.
+      runner: '["ubuntu-latest"]'
       go-version: "1.25.8"
       working-directory: "."
       coverage-threshold: 68
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
 
   # Replaces the old vacuous "integration" job (go-test.yml + test-tags:
   # integration): zero files anywhere carry the //go:build integration tag,
@@ -116,9 +141,14 @@ jobs:
       contents: read
     uses: FelipeFuhr/ffreis-workflows-go/.github/workflows/go-integration-coverage.yml@4c3fd318bc57a8f17be0d49047fb869040378a87 # v1.8.0
     with:
+      # Pinned to GitHub-hosted: this callee's `runner` input defaults to
+      # '["self-hosted","local"]', and the homelab pool cannot keep up --
+      # the job queues, then `cancel-in-progress` kills it on the next push,
+      # so the gate never reports. See this PR's description.
+      runner: '["ubuntu-latest"]'
       go-version: "1.25.8"
       working-directory: "."
       coverage-threshold: 75
       goprivate: "github.com/ffreis-org/*"
     secrets:
-      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN }}
+      GIT_AUTH_TOKEN: ${{ secrets.FLEET_READ_TOKEN_ORG }}
