@@ -73,7 +73,7 @@ func loadSiteDataWithOptionalUsageCheck(logger *slog.Logger, templatesDir, siteD
 // never trips the dangling-leaf check. Adding a new compiler-read page flag
 // is a one-line change here; both exemption mechanisms below pick it up
 // automatically.
-var compilerManagedPageKeys = []string{"internal", "fragment"}
+var compilerManagedPageKeys = []string{"internal", "fragment", "fragment_bundle"}
 
 // siteDataWithoutPageManagedFlags returns a shallow copy of siteData where
 // every key in compilerManagedPageKeys has been removed from every page
