@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.6.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.5.0...v2.6.0) (2026-12-14)
+
+
+### Features
+
+* **buildcmd:** fingerprint a JSON-LD "image" field, like an authored og:image ([#208](https://github.com/ffreis-org/ffreis-website-compiler/issues/208)) ([84bce0e](https://github.com/ffreis-org/ffreis-website-compiler/commit/84bce0ef4ce867a044de37fdeb92599808524147))
+
 ## [2.5.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.4.0...v2.5.0) (2026-12-13)
 
 
