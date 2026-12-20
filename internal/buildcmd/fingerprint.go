@@ -148,8 +148,9 @@ func (fp *assetFingerprinter) fingerprintStyleBlocks(html string) (string, error
 // and a mapping of hashedRelPath → originalRelPath (relative to assetsDir)
 // for callers to write the hashed copies to the output directory.
 //
-// CSS url() inside inline <style> blocks is also rewritten. Data URIs and
-// external URLs are left unchanged.
+// <video src>, <video poster>, and <source src> (the <video>/<audio>/
+// <picture> child element) are also rewritten, and CSS url() inside inline
+// <style> blocks. Data URIs and external URLs are left unchanged.
 //
 // basePath is prepended to root-absolute asset references (those starting with
 // "/") so they remain reachable when the site is deployed under a path prefix
@@ -176,6 +177,38 @@ func fingerprintLocalAssets(html, assetsDir, basePath string) (string, map[strin
 	})
 	if err != nil {
 		return "", nil, fmt.Errorf("fingerprinting img src: %w", err)
+	}
+
+	// <video src="...">
+	html, err = replaceTagWith(html, videoTagRE, func(tag string, refs []string) (string, error) {
+		src := refs[1]
+		newSrc, e := fp.resolve(src)
+		return fp.rewriteAttr(tag, "src", src, newSrc), e
+	})
+	if err != nil {
+		return "", nil, fmt.Errorf("fingerprinting video src: %w", err)
+	}
+
+	// <video poster="..."> — a separate pass from src above: a single <video>
+	// tag can carry both attributes, and one regex match must not consume
+	// the tag before the other attribute's rewrite runs.
+	html, err = replaceTagWith(html, videoPosterTagRE, func(tag string, refs []string) (string, error) {
+		poster := refs[1]
+		newPoster, e := fp.resolve(poster)
+		return fp.rewriteAttr(tag, "poster", poster, newPoster), e
+	})
+	if err != nil {
+		return "", nil, fmt.Errorf("fingerprinting video poster: %w", err)
+	}
+
+	// <source src="..."> — a <video>/<audio>/<picture> child element
+	html, err = replaceTagWith(html, sourceTagRE, func(tag string, refs []string) (string, error) {
+		src := refs[1]
+		newSrc, e := fp.resolve(src)
+		return fp.rewriteAttr(tag, "src", src, newSrc), e
+	})
+	if err != nil {
+		return "", nil, fmt.Errorf("fingerprinting source src: %w", err)
 	}
 
 	// <img data-src="..."> written by LQIP processing
