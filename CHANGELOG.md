@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.7.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.6.0...v2.7.0) (2026-12-20)
+
+
+### Features
+
+* **buildcmd:** fingerprint &lt;video src&gt;, &lt;video poster&gt;, and &lt;source src&gt; ([#210](https://github.com/ffreis-org/ffreis-website-compiler/issues/210)) ([b9968a8](https://github.com/ffreis-org/ffreis-website-compiler/commit/b9968a85b38f2198f61922f907d9bc4c892765a3))
+
 ## [2.6.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.5.0...v2.6.0) (2026-12-14)
 
 
