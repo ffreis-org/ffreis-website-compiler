@@ -296,6 +296,84 @@ func TestFingerprintLocalAssets_FingerprintsScriptSrc(t *testing.T) {
 	}
 }
 
+func TestFingerprintLocalAssets_FingerprintsVideoSrcAndPoster(t *testing.T) {
+	dir := newFingerprintDir(t, map[string]string{
+		"video/clip.mp4":  "mp4data",
+		"video/frame.jpg": "jpgdata",
+	})
+	html := `<html><body><video controls autoplay src="/video/clip.mp4" poster="/video/frame.jpg" class="x"></video></body></html>`
+	got, toCopy, err := fingerprintLocalAssets(html, dir, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(got, `src="/video/clip.mp4"`) {
+		t.Error("expected video src fingerprinted")
+	}
+	if strings.Contains(got, `poster="/video/frame.jpg"`) {
+		t.Error("expected video poster fingerprinted")
+	}
+	srcHash := assetContentHash([]byte("mp4data"))
+	posterHash := assetContentHash([]byte("jpgdata"))
+	if !strings.Contains(got, srcHash) {
+		t.Errorf("expected src hash %q in output, got: %s", srcHash, got)
+	}
+	if !strings.Contains(got, posterHash) {
+		t.Errorf("expected poster hash %q in output, got: %s", posterHash, got)
+	}
+	// Attributes unrelated to src/poster must survive both rewrite passes.
+	if !strings.Contains(got, "controls") || !strings.Contains(got, "autoplay") || !strings.Contains(got, `class="x"`) {
+		t.Errorf("expected unrelated video attributes preserved, got: %s", got)
+	}
+	if len(toCopy) != 2 {
+		t.Errorf("expected 2 toCopy entries (src + poster), got %d: %v", len(toCopy), toCopy)
+	}
+}
+
+func TestFingerprintLocalAssets_FingerprintsSourceSrcInsideVideo(t *testing.T) {
+	dir := newFingerprintDir(t, map[string]string{"video/clip.mp4": "mp4data"})
+	html := `<html><body><video><source src="/video/clip.mp4" type="video/mp4"></video></body></html>`
+	got, toCopy, err := fingerprintLocalAssets(html, dir, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(got, `src="/video/clip.mp4"`) {
+		t.Error("expected <source> src fingerprinted")
+	}
+	hash := assetContentHash([]byte("mp4data"))
+	if !strings.Contains(got, hash) {
+		t.Errorf("expected hash %q in output, got: %s", hash, got)
+	}
+	if !strings.Contains(got, `type="video/mp4"`) {
+		t.Errorf("expected unrelated source attributes preserved, got: %s", got)
+	}
+	if len(toCopy) != 1 {
+		t.Errorf("expected 1 toCopy entry, got %d: %v", len(toCopy), toCopy)
+	}
+}
+
+func TestFingerprintLocalAssets_VideoWithNoSrcAttributeLeftToSourceChildren(t *testing.T) {
+	// A <video> with no src attribute (relying entirely on <source> children)
+	// must not be matched by videoTagRE — mirrors imgTagRE's behavior for an
+	// <img> with no src.
+	dir := newFingerprintDir(t, map[string]string{"video/clip.webm": "webmdata"})
+	html := `<html><body><video poster="/video/missing-poster.jpg"><source src="/video/clip.webm" type="video/webm"></video></body></html>`
+	got, toCopy, err := fingerprintLocalAssets(html, dir, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// poster still fingerprinted (missing asset: left as-is) and source still fingerprinted.
+	if !strings.Contains(got, `poster="/video/missing-poster.jpg"`) {
+		t.Error("expected missing poster asset left unchanged")
+	}
+	hash := assetContentHash([]byte("webmdata"))
+	if !strings.Contains(got, hash) {
+		t.Errorf("expected source hash %q in output, got: %s", hash, got)
+	}
+	if len(toCopy) != 1 {
+		t.Errorf("expected 1 toCopy entry (source only; poster asset missing), got %d: %v", len(toCopy), toCopy)
+	}
+}
+
 func TestFingerprintLocalAssets_FingerprintsIconHref(t *testing.T) {
 	dir := newFingerprintDir(t, map[string]string{"favicon.ico": "ico"})
 	html := `<html><head><link rel="icon" href="/favicon.ico"></head></html>`

@@ -53,13 +53,23 @@ var (
 	preloadTagRE    = regexp.MustCompile(`(?is)<link\s+[^>]*rel=["'][^"']*preload[^"']*["'][^>]*href=["']([^"']+)["'][^>]*>`)
 	scriptTagRE     = regexp.MustCompile(`(?is)<script\s+[^>]*src=["']([^"']+)["'][^>]*>\s*</script>`)
 	imgTagRE        = regexp.MustCompile(`(?is)<img\s+[^>]*src=["']([^"']+)["'][^>]*>`)
-	iconTagRE       = regexp.MustCompile(`(?is)<link\s+[^>]*rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["'][^>]*>`)
-	manifestTagRE   = regexp.MustCompile(`(?is)<link\s+[^>]*rel=["']manifest["'][^>]*href=["']([^"']+)["'][^>]*>`)
-	styleTagRE      = regexp.MustCompile(`(?is)<style([^>]*)>(.*?)</style>`)
-	cssURLRE        = regexp.MustCompile(`url\(\s*['"]?([^'"\)]+)['"]?\s*\)`)
-	cssImportRE     = regexp.MustCompile(`(?is)@import\s+(?:url\(\s*)?['"]?([^'"\)\s;]+)['"]?\s*\)?([^;]*);`)
-	xmlProcInstRE   = regexp.MustCompile(`(?i)<\?xml\b[^?]*\?>`)
-	svgRootTagRE    = regexp.MustCompile(`(?i)<svg\b[^>]*>`)
+
+	// videoTagRE and videoPosterTagRE match the src and poster attributes of
+	// <video> independently (a single <video> tag can carry both), each
+	// rewritten via its own replaceTagWith pass so neither attribute's
+	// rewrite clobbers the other.
+	videoTagRE       = regexp.MustCompile(`(?is)<video\s+[^>]*src=["']([^"']+)["'][^>]*>`)
+	videoPosterTagRE = regexp.MustCompile(`(?is)<video\s+[^>]*poster=["']([^"']+)["'][^>]*>`)
+	// sourceTagRE matches a <source src="..."> child of <video>/<audio>/<picture>.
+	sourceTagRE = regexp.MustCompile(`(?is)<source\s+[^>]*src=["']([^"']+)["'][^>]*>`)
+
+	iconTagRE     = regexp.MustCompile(`(?is)<link\s+[^>]*rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["'][^>]*>`)
+	manifestTagRE = regexp.MustCompile(`(?is)<link\s+[^>]*rel=["']manifest["'][^>]*href=["']([^"']+)["'][^>]*>`)
+	styleTagRE    = regexp.MustCompile(`(?is)<style([^>]*)>(.*?)</style>`)
+	cssURLRE      = regexp.MustCompile(`url\(\s*['"]?([^'"\)]+)['"]?\s*\)`)
+	cssImportRE   = regexp.MustCompile(`(?is)@import\s+(?:url\(\s*)?['"]?([^'"\)\s;]+)['"]?\s*\)?([^;]*);`)
+	xmlProcInstRE = regexp.MustCompile(`(?i)<\?xml\b[^?]*\?>`)
+	svgRootTagRE  = regexp.MustCompile(`(?i)<svg\b[^>]*>`)
 
 	// CSS minification regexes used by minifyCSS.
 	cssPreservedCommentRE = regexp.MustCompile(`/\*![\s\S]*?\*/`)
