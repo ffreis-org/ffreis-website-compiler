@@ -4,7 +4,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - '**'
+      - '**/*.proto'
+      - '**/*_pb.go'
       - '.github/workflows/**'
 
 concurrency:
