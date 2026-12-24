@@ -4,7 +4,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - '**'
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
       - 'examples/**'
       - '.github/workflows/**'
 
