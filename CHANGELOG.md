@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.7.1](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.7.0...v2.7.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **buildcmd:** preserve combinator space before :is(/:where( in minifyCSS ([#214](https://github.com/ffreis-org/ffreis-website-compiler/issues/214)) ([6d673f1](https://github.com/ffreis-org/ffreis-website-compiler/commit/6d673f16f8e8482121e4b61a27f80f908b23f1bc))
+
 ## [2.7.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.6.0...v2.7.0) (2026-12-20)
 
 
