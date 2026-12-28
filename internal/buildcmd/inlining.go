@@ -78,6 +78,17 @@ func minifyCSS(css string) string {
 	// Collapse runs of whitespace (including newlines) to a single space.
 	css = cssWhitespaceRE.ReplaceAllString(css, " ")
 
+	// Protect the combinator space immediately before :is(/:where( — e.g.
+	// ":root :is(.a, .b)" — from cssAroundStructRE below. That pass strips
+	// whitespace around ':' uniformly (it has no way to distinguish this
+	// combinator from a declaration colon's formatting space), which would
+	// otherwise collapse the descendant selector into ":root:is(.a, .b)": a
+	// compound selector requiring :root itself to match the :is() list,
+	// which is never true, so the rule would silently stop matching anything.
+	css = cssCombinatorBeforeIsWhereRE.ReplaceAllStringFunc(css, func(m string) string {
+		return nextToken(m)
+	})
+
 	// Strip spaces around structural characters.
 	css = cssAroundStructRE.ReplaceAllStringFunc(css, func(m string) string {
 		return strings.TrimSpace(m)
