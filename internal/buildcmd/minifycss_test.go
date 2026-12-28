@@ -157,3 +157,73 @@ func TestMinifyCSS_FontFamilyWithCommaPreserved(t *testing.T) {
 		t.Fatalf("expected font-family string preserved, got %q", got)
 	}
 }
+
+// ── combinator whitespace before :is()/:where() ───────────────────────────────
+
+func TestMinifyCSS_PreservesSpaceBeforeIs(t *testing.T) {
+	// A descendant combinator (space) before :is(...) must survive. Losing it
+	// turns ":root :is(.a, .b)" into the compound selector ":root:is(.a, .b)",
+	// which requires :root itself to match the :is() list — never true — so
+	// the rule would silently stop matching anything.
+	input := ":root :is(.a, .b) { color: red }"
+	got := minifyCSS(input)
+	if !strings.Contains(got, "t :is(") {
+		t.Fatalf("expected space before :is( preserved, got %q", got)
+	}
+}
+
+func TestMinifyCSS_PreservesSpaceBeforeWhere(t *testing.T) {
+	input := ":root :where(.a, .b) { color: red }"
+	got := minifyCSS(input)
+	if !strings.Contains(got, "t :where(") {
+		t.Fatalf("expected space before :where( preserved, got %q", got)
+	}
+}
+
+func TestMinifyCSS_PreservesSpaceBeforeIsAfterClassCombinator(t *testing.T) {
+	input := ".foo :is(.a, .b) { color: red }"
+	got := minifyCSS(input)
+	if !strings.Contains(got, "o :is(") {
+		t.Fatalf("expected space before :is( preserved after class combinator, got %q", got)
+	}
+}
+
+func TestMinifyCSS_PreservesSpaceBeforeIsAfterChildCombinator(t *testing.T) {
+	input := ".foo > :is(.a, .b) { color: red }"
+	got := minifyCSS(input)
+	if !strings.Contains(got, "> :is(") {
+		t.Fatalf("expected space before :is( preserved after child combinator, got %q", got)
+	}
+}
+
+func TestMinifyCSS_NoSpaceInsertedWhenIsChainedDirectly(t *testing.T) {
+	// :is(...) chained directly onto a compound selector with no combinator
+	// must not gain a space — that would be a different (and wrong) selector.
+	input := ".social-link:is(:hover, :focus-within) { color: red }"
+	got := minifyCSS(input)
+	if strings.Contains(got, " :is(") {
+		t.Fatalf("expected no space inserted before chained :is(, got %q", got)
+	}
+	if !strings.Contains(got, "color:red") {
+		t.Fatalf("expected declaration colon still stripped, got %q", got)
+	}
+}
+
+func TestMinifyCSS_BareIsUnaffected(t *testing.T) {
+	// A bare :is(...) as the first token has no leading space to begin with.
+	input := ":is(.a, .b) { color: red }"
+	got := minifyCSS(input)
+	if strings.Contains(got, " :is(") {
+		t.Fatalf("expected no leading space before bare :is(, got %q", got)
+	}
+}
+
+func TestMinifyCSS_OriginalRepro(t *testing.T) {
+	// The exact selector shape from the reported bug: a descendant combinator
+	// before :is(...) containing an attribute selector with a quoted value.
+	input := `:root :is(.btn.btn-primary, .btn[data-track-cta="hero-contact"]) { background: red }`
+	got := minifyCSS(input)
+	if !strings.Contains(got, "t :is(") {
+		t.Fatalf("expected space before :is( preserved in repro case, got %q", got)
+	}
+}

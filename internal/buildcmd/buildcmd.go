@@ -78,6 +78,14 @@ var (
 	cssSQStringRE         = regexp.MustCompile(`'(?:[^'\\]|\\.)*'`)
 	cssWhitespaceRE       = regexp.MustCompile(`\s+`)
 	cssAroundStructRE     = regexp.MustCompile(`\s*([{};:,])\s*`)
+	// cssCombinatorBeforeIsWhereRE matches the single space (left by
+	// cssWhitespaceRE's collapse) that sits between a combinator and a
+	// following :is(/:where( pseudo-class function, e.g. ":root :is(...)" or
+	// ".foo > :is(...)". cssAroundStructRE cannot tell this whitespace apart
+	// from formatting space around a declaration colon (`color : red`), so
+	// without protecting it first, it strips the space and turns a
+	// descendant selector into a compound one that can never match.
+	cssCombinatorBeforeIsWhereRE = regexp.MustCompile(` :(?:is|where)\(`)
 
 	// headEndRE matches </head> for position-based CSS loading split.
 	headEndRE = regexp.MustCompile(`(?i)</head>`)
