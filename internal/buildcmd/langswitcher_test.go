@@ -207,6 +207,48 @@ func TestValidateLangSwitcherCoverage_FailsWhenLangLinksIsConfiguredButNoAnchorI
 	}
 }
 
+// A `fragment: true` page is exempt even though it is unrecognizable, because
+// it is SUPPOSED to be: a fragment carries no <html>/<head>/<body> shell and no
+// header/footer partials, so the site's nav -- and with it the switcher -- is
+// rendered by the host app that mounts it, not by this build.
+//
+// The real case is ffreis-forma's 11 admin-console pages. They render an
+// admin-only sidebar nav with no switcher in it, and the admin console is not
+// localized at all (its content file has no per-language overlay), so there is
+// nothing for a switcher on those pages to point at. Before this exemption the
+// whole build failed on them, naming whichever fragment sorted first.
+func TestValidateLangSwitcherCoverage_SkipsAFragmentPage(t *testing.T) {
+	// Markup with no recognizable switcher anchor whatsoever -- the exact
+	// input the non-fragment case above treats as a hard failure.
+	html := `<section class="admin-panel"><a href="admin-orders.html">Orders</a></section>`
+
+	site := hreflangSite()
+	site["pages"] = map[string]any{
+		"admin-collections": map[string]any{"fragment": true},
+	}
+
+	if err := validateLangSwitcherCoverage(html, site, "admin-collections"); err != nil {
+		t.Errorf("got %v, want no error — a fragment has no chrome to carry a switcher", err)
+	}
+}
+
+// The exemption is keyed strictly on `fragment: true`, not on "this page looks
+// chrome-less". A normal page declared in the same pages map still fails, so
+// the skip above cannot be read as a blanket opt-out.
+func TestValidateLangSwitcherCoverage_StillFailsForANonFragmentPageInTheSamePagesMap(t *testing.T) {
+	html := `<section class="admin-panel"><a href="admin-orders.html">Orders</a></section>`
+
+	site := hreflangSite()
+	site["pages"] = map[string]any{
+		"admin-collections": map[string]any{"fragment": true},
+		"about":             map[string]any{"fragment": false},
+	}
+
+	if err := validateLangSwitcherCoverage(html, site, "about"); err == nil {
+		t.Fatal("expected an error: `about` is not a fragment, so it must still be covered")
+	}
+}
+
 // A near-miss class name (e.g. a typo, or an unrelated class that happens to
 // share the prefix) must not be mistaken for real coverage, and nor must an
 // hreflang attribute that is present but empty.

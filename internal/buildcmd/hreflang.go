@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"ffreis-website-compiler/internal/sitegen"
 )
 
 type langVariant struct {
@@ -222,6 +224,25 @@ func injectLangSwitcherHrefs(html string, siteData map[string]any, pageName stri
 // what the rewrite itself just did.
 func validateLangSwitcherCoverage(html string, siteData map[string]any, pageName string) error {
 	if !langSwitcherFeatureInPlay(siteData) {
+		return nil
+	}
+	// A `fragment: true` page is exempt. A fragment carries no <html>/<head>/
+	// <body> shell and no header/footer partials (see
+	// sitegen.FragmentContentBlocks) -- it is mounted inside a consuming app's
+	// own document, so the site's nav, and with it the language switcher, is
+	// rendered by the HOST, not here. Requiring switcher markup in a fragment
+	// asks it to duplicate chrome it exists specifically not to have.
+	//
+	// This is the same exemption injectBaseHref already gets in writePages for
+	// the same underlying reason: an admin-console page is a real page with a
+	// real <head> that resolvePageTarget nonetheless keeps flat, so neither
+	// "has a <head>" nor "is directory-indexed" identifies it -- only
+	// IsPageFragment does.
+	//
+	// Checked here rather than at the call site so this function stays
+	// self-contained and unit-testable, consistent with how it already decides
+	// for itself whether the feature is in play at all.
+	if sitegen.IsPageFragment(siteData, pageName) {
 		return nil
 	}
 	for _, tag := range anchorTagRE.FindAllString(html, -1) {
