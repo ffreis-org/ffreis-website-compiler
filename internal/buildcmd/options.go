@@ -215,7 +215,7 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	var disableSectionsFlag string
 	fs.StringVar(&disableSectionsFlag, "disable-sections", "", disableSectionsHelpText())
 	var enableSectionsFlag string
-	fs.StringVar(&enableSectionsFlag, "enable-sections", "", "comma-separated content sections to turn ON for this build, overriding their declared default in <website-root>/flags/flags.json. Requires a registry: without one, sections are already on by default and this flag would be meaningless, so passing it is an error rather than a silent no-op. -disable-sections wins on conflict")
+	fs.StringVar(&enableSectionsFlag, "enable-sections", "", "comma-separated content sections to turn ON for this build, overriding their declared default in <website-root>/flags/flags.json. Requires that registry to declare section_<name> gates: without declared gates sections are already on by default and this flag would be meaningless, so passing it is an error rather than a silent no-op. -disable-sections wins on conflict")
 	fs.StringVar(&opts.recaptchaSiteKey, "recaptcha-site-key", "", "override the recaptcha_site_key value coming from site data (e.g. Google's always-passing test key on a dev build while the data repo holds the production key); injected after contract validation, so it needs no contract entry and cannot conflict with the strict site-data layer merge; empty leaves the site-data value in place")
 	var assetsIgnoreFlag string
 	fs.StringVar(&assetsIgnoreFlag, "assets-ignore", "", "comma-separated glob patterns (path.Match syntax, relative to the assets dir — e.g. 'js/examples/*.js,js/ports/*.js') exempting local css/js files from the unused-asset check: files kept for a reason other than a page loading them (type declarations, scripts a different tool runs)")
@@ -311,11 +311,13 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 
 	opts.siblingBasePaths = splitCommaList(siblingBasePathsFlag)
 	opts.runtimePrefixes = splitCommaList(runtimePrefixesFlag)
-	// Section gating resolves against the site's flag registry when it
-	// declares one. The difference between the two modes is the entire point
-	// of the registry: with no registry, absent configuration means "publish
-	// everything"; with one, absent configuration means each section's
-	// declared default, which for a not-ready section is off. See
+	// Section gating resolves against the site's flag registry when that
+	// registry declares section_<name> gates. The difference between the modes
+	// is the entire point of the gates: with none declared, absent
+	// configuration means "publish everything"; with them, absent
+	// configuration means each section's declared default, which for a
+	// not-ready section is off. A registry carrying only adapter/value flags
+	// has adopted nothing here and keeps the legacy behaviour. See
 	// sectiongates.go.
 	disabledSections, err := resolveSectionGates(
 		findFlagRegistry(opts.websiteRoot),
