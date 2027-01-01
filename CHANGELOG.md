@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.7.2](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.7.1...v2.7.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **buildcmd:** adopt section gating by declaration, not by flags.json existing ([#219](https://github.com/ffreis-org/ffreis-website-compiler/issues/219)) ([aae255b](https://github.com/ffreis-org/ffreis-website-compiler/commit/aae255ba4e6610944622873971c59002ab6e2e24))
+* **buildcmd:** exempt fragment pages from the lang-switcher coverage check ([#217](https://github.com/ffreis-org/ffreis-website-compiler/issues/217)) ([1856e13](https://github.com/ffreis-org/ffreis-website-compiler/commit/1856e131be925267e7fe39cf447f7f3d32cb60ca))
+
 ## [2.7.1](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.7.0...v2.7.1) (2026-12-28)
 
 
