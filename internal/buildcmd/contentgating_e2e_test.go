@@ -36,7 +36,8 @@ const (
     {"name": "section_blog",     "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
     {"name": "section_courses",  "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
     {"name": "section_projects", "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
-    {"name": "section_listings", "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false}
+    {"name": "section_listings", "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
+    {"name": "section_support",  "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false}
   ]
 }`
 

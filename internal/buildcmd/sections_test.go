@@ -34,15 +34,16 @@ func TestFilterInternalPages_DropsDisabledSectionPages(t *testing.T) {
 		{Name: "blog"}, {Name: "post"},
 		{Name: "courses"}, {Name: "projects"},
 		{Name: "listings"}, {Name: "listing"},
+		{Name: "support"},
 	}
-	sd := map[string]any{"sections": map[string]any{"blog": false, "courses": false, "projects": true, "listings": false}}
+	sd := map[string]any{"sections": map[string]any{"blog": false, "courses": false, "projects": true, "listings": false, "support": false}}
 
 	got := filterInternalPages(pages, sd)
 	names := map[string]bool{}
 	for _, p := range got {
 		names[p.Name] = true
 	}
-	for _, dropped := range []string{"blog", "post", "courses", "listings", "listing"} {
+	for _, dropped := range []string{"blog", "post", "courses", "listings", "listing", "support"} {
 		if names[dropped] {
 			t.Errorf("disabled-section page %q should have been dropped", dropped)
 		}
@@ -58,15 +59,16 @@ func TestFilterDisabledSectionURLs_DropsMatchingPaths(t *testing.T) {
 	urls := []sitemap.URLItem{
 		{Path: "/"}, {Path: "/about/"},
 		{Path: "/blog/"}, {Path: "/courses/"}, {Path: "/projects/"}, {Path: "/listings/"},
+		{Path: "/support/"},
 	}
-	sd := map[string]any{"sections": map[string]any{"blog": false, "courses": false, "projects": true, "listings": false}}
+	sd := map[string]any{"sections": map[string]any{"blog": false, "courses": false, "projects": true, "listings": false, "support": false}}
 
 	got := filterDisabledSectionURLs(urls, sd)
 	kept := map[string]bool{}
 	for _, u := range got {
 		kept[u.Path] = true
 	}
-	if kept["/blog/"] || kept["/courses/"] || kept["/listings/"] {
+	if kept["/blog/"] || kept["/courses/"] || kept["/listings/"] || kept["/support/"] {
 		t.Error("disabled-section sitemap paths should be dropped")
 	}
 	for _, want := range []string{"/", "/about/", "/projects/"} {
@@ -81,7 +83,9 @@ func TestSectionForPath(t *testing.T) {
 		"/blog/": "blog", "/blog/a-post/": "blog", "/pt/blog/": "blog", "/en/courses/": "courses",
 		"/courses/": "courses", "/projects/": "projects", "/pt/projects/": "projects",
 		"/listings/": "listings", "/listings/some-id/": "listings", "/pt/listings/": "listings",
+		"/support/": "support", "/pt/support/": "support", "/en/support/": "support",
 		"/": "", "/about/": "", "/blogging/": "", "/pt/about/": "", "/listing/": "",
+		"/supporters/": "",
 	}
 	for path, want := range cases {
 		if got := sectionForPath(path); got != want {
@@ -96,7 +100,8 @@ func TestPageSection(t *testing.T) {
 		"projects": "projects",
 		"courses":  "courses",
 		"listings": "listings", "listing": "listings",
-		"index": "", "about": "",
+		"support": "support",
+		"index":   "", "about": "",
 	}
 	for name, want := range cases {
 		if got := pageSection(name); got != want {
@@ -129,6 +134,55 @@ func TestPruneDisabledSectionData_ClearsStaleListingsCarouselData(t *testing.T) 
 	}
 	if len(got) != 0 {
 		t.Errorf("expected stale listings carousel data to be cleared, got %v", got)
+	}
+}
+
+// TestPruneDisabledSectionData_DropsDisabledSectionLinks covers the half of
+// section-disabling that filterInternalPages does not: a disabled section's
+// pages stop being emitted, but the nav list and the human sitemap page's link
+// list are plain site data that templates render unconditionally. If these are
+// not pruned the build still succeeds and ships links to pages that 404, which
+// the internal link checker then flags.
+func TestPruneDisabledSectionData_DropsDisabledSectionLinks(t *testing.T) {
+	link := func(href string) any { return map[string]any{"href": href, "label": href} }
+	sd := map[string]any{
+		"nav": []any{link("/"), link("/support/"), link("/contact/")},
+		"pages": map[string]any{
+			"sitemap": map[string]any{
+				"links": []any{link("/about/"), link("/support/"), link("/blog/")},
+			},
+		},
+	}
+	pruneDisabledSectionData(sd, []string{"support"})
+
+	hrefs := func(v any) []string {
+		items, _ := v.([]any)
+		out := make([]string, 0, len(items))
+		for _, it := range items {
+			m, _ := it.(map[string]any)
+			h, _ := m["href"].(string)
+			out = append(out, h)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		what string
+		got  []string
+		want []string
+	}{
+		{"nav", hrefs(sd["nav"]), []string{"/", "/contact/"}},
+		{"sitemap links", hrefs(sd["pages"].(map[string]any)["sitemap"].(map[string]any)["links"]), []string{"/about/", "/blog/"}},
+	} {
+		if len(tc.got) != len(tc.want) {
+			t.Errorf("%s = %v, want %v", tc.what, tc.got, tc.want)
+			continue
+		}
+		for i := range tc.want {
+			if tc.got[i] != tc.want[i] {
+				t.Errorf("%s = %v, want %v", tc.what, tc.got, tc.want)
+				break
+			}
+		}
 	}
 }
 
