@@ -67,6 +67,14 @@ var sectionTable = []section{
 			siteData["listings"] = []any{}
 		},
 	},
+	{
+		// A single standalone page, so no prune hook: pages.support is the
+		// page's own content and goes with it, and nothing else renders a
+		// support block from raw site data. The human sitemap's /support/
+		// entry is pruned generically by filterLinksBySection.
+		name:  "support",
+		pages: []string{"support"},
+	},
 }
 
 // SectionNames exposes sectionNames to other packages: every content section
