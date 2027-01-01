@@ -24,6 +24,27 @@ const ffreisRegistry = `{
   ]
 }`
 
+// markforgeRegistry mirrors the shape ffreis-markforge-maker and
+// ffreis-markforge-detector-web actually declare: a fleet-wide flag registry of
+// adapters, env-bound values and a feature kill switch, and not one section_*
+// gate among them. flags/flags.json enumerates every deliberate point of
+// variation in a project, so a repo can carry a full registry and have never
+// heard of content-section gating -- which is why the file existing cannot be
+// read as adoption. Note detector_backend's default is the STRING "mock": a
+// non-boolean default is fatal for a section gate, so a registry like this one
+// passing at all proves the gate checks are not applied to non-section flags.
+const markforgeRegistry = `{
+  "version": 1,
+  "project": "ffreis-markforge-maker",
+  "flags": [
+    {"name": "detector_backend", "kind": "adapter", "category": "api",     "binding": "runtime", "effect": "route",  "options": ["mock", "engine"],      "default": "mock",     "env": "DETECTOR_BACKEND", "scope": "env", "seam": "markforge-web/src/detector.rs"},
+    {"name": "maker_store",      "kind": "adapter", "category": "data",    "binding": "runtime", "effect": "route",  "options": ["memory", "dynamodb"],  "default": "memory",   "env": "MAKER_STORE",      "scope": "env", "seam": "markforge-web/src/state.rs"},
+    {"name": "engine_profile",   "kind": "value",   "category": "model",   "binding": "runtime", "effect": "route",  "options": ["preview", "standard"], "default": "standard", "env": "ENGINE_PROFILE",   "scope": "env", "seam": "markforge-web/src/state.rs"},
+    {"name": "detector_api_base","kind": "value",   "category": "api",     "binding": "runtime", "effect": "route",  "default": "http://localhost:3000", "env": "DETECTOR_API_BASE", "scope": "env", "seam": "markforge-web/src/api.rs"},
+    {"name": "videoseal_detector","kind": "gate",   "category": "feature", "binding": "runtime", "effect": "toggle", "default": false,                   "env": "VIDEOSEAL_DETECTOR", "scope": "env", "seam": "markforge-lab/src/benchmark.rs"}
+  ]
+}`
+
 func registryAt(t *testing.T, body string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -119,6 +140,10 @@ func TestResolveSectionGates_UnknownSectionNameIsAnError(t *testing.T) {
 }
 
 // A registry that forgets a section would let that section fall back to "on".
+// Declaring one gate IS the adoption event, so a site that declares section_blog
+// and stops there has adopted section gating and owes the rest of the table --
+// this is the fail-closed guarantee, and it is deliberately NOT weakened by the
+// markforge fix below (which only spares registries declaring no gate at all).
 func TestResolveSectionGates_IncompleteRegistryIsAnError(t *testing.T) {
 	incomplete := `{"version": 1, "flags": [
 	  {"name": "section_blog", "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false}
@@ -126,6 +151,66 @@ func TestResolveSectionGates_IncompleteRegistryIsAnError(t *testing.T) {
 	_, err := resolveSectionGates(registryAt(t, incomplete), nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "missing gate flags") {
 		t.Fatalf("err = %v, want a missing-gate error", err)
+	}
+	for _, want := range []string{"courses", "listings", "projects"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to name the missing section %q", err, want)
+		}
+	}
+}
+
+// The CI regression this guards: ffreis-markforge-maker and
+// ffreis-markforge-detector-web both carry a registry of pure adapter/value
+// flags and no section_* gate, and both site builds failed with "missing gate
+// flags for section(s) blog, courses, listings, projects". The mechanism was
+// that SectionGates() returns an EMPTY map when nothing carries the prefix, and
+// the coverage check then reports every known section as missing. A registry is
+// not an adoption: the declaration is.
+func TestResolveSectionGates_RegistryWithNoSectionGatesKeepsLegacyBehaviour(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		disable []string
+		want    []string
+	}{
+		{"no overrides leaves every section on", nil, nil},
+		{"disable list passes through", []string{"blog", "courses"}, []string{"blog", "courses"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mustResolve(t, registryAt(t, markforgeRegistry), nil, tc.disable)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("disabled = %v, want %v — a registry declaring no section gate has adopted no gating", got, tc.want)
+			}
+		})
+	}
+}
+
+// -enable-sections against a registry that declares no gates is still an error
+// (there is no declared default to override), but the message must not claim the
+// registry is absent — it is right there, and sending someone to create a file
+// they already have is how a clear failure becomes a confusing one.
+func TestResolveSectionGates_EnableWithNoDeclaredGatesNamesWhatToDeclare(t *testing.T) {
+	registry := registryAt(t, markforgeRegistry)
+	_, err := resolveSectionGates(registry, []string{"blog"}, nil)
+	if err == nil {
+		t.Fatalf("err = nil, want an error: there is no declared gate for -enable-sections to override")
+	}
+	if strings.Contains(err.Error(), "requires a flag registry") {
+		t.Errorf("err = %v, must not claim the registry is missing — it is at %s", err, registry)
+	}
+	for _, want := range []string{registry, "declares none", "section_<name>"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to mention %q so the fix is obvious", err, want)
+		}
+	}
+}
+
+// The adopted path, unchanged: all four gates declared, overrides still applied
+// enable-then-disable so disable wins on the section named by both.
+func TestResolveSectionGates_FullyDeclaredRegistryStillAppliesOverrides(t *testing.T) {
+	got := mustResolve(t, registryAt(t, ffreisRegistry), []string{"blog", "courses", "projects"}, []string{"courses"})
+	want := []string{"courses", "listings"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("disabled = %v, want %v — enable opts in, disable beats enable, undeclared overrides keep their default", got, want)
 	}
 }
 
