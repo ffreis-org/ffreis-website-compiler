@@ -20,7 +20,8 @@ const ffreisRegistry = `{
     {"name": "section_blog",     "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
     {"name": "section_courses",  "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
     {"name": "section_projects", "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
-    {"name": "section_listings", "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false}
+    {"name": "section_listings", "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
+    {"name": "section_support",  "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false}
   ]
 }`
 
@@ -73,7 +74,7 @@ func mustResolve(t *testing.T, registry string, enable, disable []string) []stri
 // defaults, which are off.
 func TestResolveSectionGates_NoOverridesKeepsDeclaredDefaultsOff(t *testing.T) {
 	got := mustResolve(t, registryAt(t, ffreisRegistry), nil, nil)
-	want := []string{"blog", "courses", "listings", "projects"}
+	want := []string{"blog", "courses", "listings", "projects", "support"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("disabled = %v, want %v — a build with no section config must ship nothing not-ready", got, want)
 	}
@@ -91,8 +92,8 @@ func TestResolveSectionGates_LegacyNoRegistryDefaultsEverythingOn(t *testing.T) 
 
 func TestResolveSectionGates_EnableOptsSectionsInPerEnvironment(t *testing.T) {
 	got := mustResolve(t, registryAt(t, ffreisRegistry), []string{"blog", "projects"}, nil)
-	if !slices.Equal(got, []string{"courses", "listings"}) {
-		t.Fatalf("disabled = %v, want [courses listings]", got)
+	if !slices.Equal(got, []string{"courses", "listings", "support"}) {
+		t.Fatalf("disabled = %v, want [courses listings support]", got)
 	}
 }
 
@@ -204,11 +205,13 @@ func TestResolveSectionGates_EnableWithNoDeclaredGatesNamesWhatToDeclare(t *test
 	}
 }
 
-// The adopted path, unchanged: all four gates declared, overrides still applied
-// enable-then-disable so disable wins on the section named by both.
+// The adopted path, unchanged: every gate declared, overrides still applied
+// enable-then-disable so disable wins on the section named by both. "listings"
+// and "support" are in neither override list, so they keep their declared
+// default of off -- which is the third thing this asserts.
 func TestResolveSectionGates_FullyDeclaredRegistryStillAppliesOverrides(t *testing.T) {
 	got := mustResolve(t, registryAt(t, ffreisRegistry), []string{"blog", "courses", "projects"}, []string{"courses"})
-	want := []string{"courses", "listings"}
+	want := []string{"courses", "listings", "support"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("disabled = %v, want %v — enable opts in, disable beats enable, undeclared overrides keep their default", got, want)
 	}
@@ -220,6 +223,7 @@ func TestResolveSectionGates_DanglingGateIsAnError(t *testing.T) {
 	  {"name": "section_courses",  "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
 	  {"name": "section_projects", "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
 	  {"name": "section_listings", "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
+	  {"name": "section_support",  "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false},
 	  {"name": "section_podcast",  "kind": "gate", "category": "content", "binding": "compile", "effect": "toggle", "default": false}
 	]}`
 	_, err := resolveSectionGates(registryAt(t, dangling), nil, nil)
