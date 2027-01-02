@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.0](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.7.2...v2.8.0) (2027-01-02)
+
+
+### Features
+
+* **buildcmd:** add support to the gateable section table ([#221](https://github.com/ffreis-org/ffreis-website-compiler/issues/221)) ([6399167](https://github.com/ffreis-org/ffreis-website-compiler/commit/6399167e0b15f57b1059b4670e41563d8279c8ce))
+
 ## [2.7.2](https://github.com/ffreis-org/ffreis-website-compiler/compare/v2.7.1...v2.7.2) (2027-01-01)
 
 
